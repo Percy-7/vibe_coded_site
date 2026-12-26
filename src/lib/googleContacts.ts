@@ -1,10 +1,4 @@
-import {
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  reauthenticateWithPopup,
-  signInWithPopup,
-} from 'firebase/auth';
-import { auth } from './firebase';
+import { requestGoogleAccessToken } from './googleAuth';
 
 const CONTACTS_READONLY_SCOPE = 'https://www.googleapis.com/auth/contacts.readonly';
 const PEOPLE_CONNECTIONS_URL = 'https://people.googleapis.com/v1/people/me/connections';
@@ -49,13 +43,6 @@ interface PeopleApiResponse {
 // In-memory only: Google access tokens are never written to localStorage or sessionStorage.
 let cachedAccessToken: string | null = null;
 let cachedAccountEmail: string | null = null;
-
-onAuthStateChanged(auth, (user) => {
-  if (!user) {
-    cachedAccessToken = null;
-    cachedAccountEmail = null;
-  }
-});
 
 export function getCachedContactsEmail(): string | null {
   return cachedAccessToken ? cachedAccountEmail : null;
@@ -126,28 +113,6 @@ function mapPerson(person: PeopleApiConnection): GoogleContactEntry | null {
   };
 }
 
-function friendlyAuthError(err: unknown): string {
-  const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
-  switch (code) {
-    case 'auth/popup-closed-by-user':
-    case 'auth/cancelled-popup-request':
-      return 'The Google permission window was closed before finishing. Click Continue with Google to try again.';
-    case 'auth/popup-blocked':
-      return 'Your browser blocked the Google permission popup. Allow popups for this page and try again.';
-    case 'auth/unauthorized-domain':
-      return 'This domain is not yet allowed for Google sign-in. Open the app from its authorized URL and try again.';
-    case 'auth/user-mismatch':
-      return 'Please select the same Google account you are signed in with, or enter a different email to switch accounts.';
-    case 'auth/network-request-failed':
-      return 'A network error interrupted Google sign-in. Check your connection and try again.';
-    default:
-      if (err instanceof Error && err.message) {
-        return err.message;
-      }
-      return 'Could not connect to Google Contacts right now. Please try again.';
-  }
-}
-
 async function fetchAllContacts(accessToken: string): Promise<GoogleContactEntry[]> {
   const results: GoogleContactEntry[] = [];
   let pageToken: string | undefined;
@@ -209,50 +174,23 @@ async function fetchAllContacts(accessToken: string): Promise<GoogleContactEntry
 export async function connectAndFetchGoogleContacts(
   emailHint?: string,
 ): Promise<GoogleContactsResult> {
-  const provider = new GoogleAuthProvider();
-  provider.addScope(CONTACTS_READONLY_SCOPE);
+  const hint = emailHint?.trim() || undefined;
+  const accessToken = await requestGoogleAccessToken(`openid email ${CONTACTS_READONLY_SCOPE}`, hint);
 
-  const trimmedHint = emailHint?.trim();
-  const currentUser = auth.currentUser;
-  const isGoogleUser =
-    currentUser?.providerData.some((p) => p.providerId === 'google.com') ?? false;
-  const sameAccount =
-    !trimmedHint ||
-    (currentUser?.email?.toLowerCase() === trimmedHint.toLowerCase());
-
-  const customParams: Record<string, string> = {
-    prompt: 'consent',
-  };
-  if (trimmedHint) {
-    customParams.login_hint = trimmedHint;
-  } else if (isGoogleUser && currentUser?.email) {
-    customParams.login_hint = currentUser.email;
-  }
-  provider.setCustomParameters(customParams);
-
+  let accountEmail: string | null = hint ?? null;
   try {
-    // Incremental authorization: keep the active Google user session intact when adding Contacts scope.
-    const result =
-      isGoogleUser && currentUser && sameAccount
-        ? await reauthenticateWithPopup(currentUser, provider)
-        : await signInWithPopup(auth, provider);
-
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    const accessToken = credential?.accessToken;
-
-    if (!accessToken) {
-      throw new Error('Google did not return permission to read your contacts. Please try again and allow Contacts access.');
-    }
-
-    const accountEmail = result.user.email || trimmedHint || null;
-    cachedAccessToken = accessToken;
-    cachedAccountEmail = accountEmail;
-
-    const contacts = await fetchAllContacts(accessToken);
-    return { email: accountEmail, contacts };
-  } catch (err) {
-    throw new Error(friendlyAuthError(err));
+    const ui = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (ui.ok) accountEmail = ((await ui.json()) as { email?: string }).email ?? accountEmail;
+  } catch {
+    // email is cosmetic
   }
+
+  cachedAccessToken = accessToken;
+  cachedAccountEmail = accountEmail;
+  const contacts = await fetchAllContacts(accessToken);
+  return { email: accountEmail, contacts };
 }
 
 export async function refreshGoogleContacts(): Promise<GoogleContactsResult> {

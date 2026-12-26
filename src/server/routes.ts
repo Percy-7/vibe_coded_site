@@ -12,7 +12,7 @@ import {
 import type { FestivalRegion } from '../shared/festivals.ts';
 import { ALL_MODEL_TYPES } from '../shared/models.ts';
 import { extractRequestMeta, logAuditEvent } from './audit.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifyGoogleAccessToken } from './googleAuth.ts';
 import {
   createPersistentSession,
   authenticateAccount,
@@ -437,32 +437,32 @@ apiRouter.post('/auth/password-reset/confirm', resetRateLimiter, async (req, res
 
 const VALID_REGIONS = new Set<FestivalRegion>(['all', 'north', 'east', 'west', 'south']);
 
-// Google sign-in: client signs in with Firebase (Google provider), sends the Firebase ID token here,
-// and receives the app's own session token (same shape as /auth/login).
+// Google sign-in (OAuth 2.0): the browser obtains a Google access token via Google Identity Services and
+// sends it here. We verify it was issued to our client id, then create/find the user and start a session.
 apiRouter.post('/auth/google', authRateLimiter, async (req, res) => {
   try {
-    const parsed = z.object({ idToken: z.string().min(20).max(4096) }).safeParse(req.body);
+    const parsed = z.object({ accessToken: z.string().min(20).max(4096) }).safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Missing Google credential.' });
       return;
     }
-    let decoded;
+    let identity;
     try {
-      decoded = await adminAuth.verifyIdToken(parsed.data.idToken);
+      identity = await verifyGoogleAccessToken(parsed.data.accessToken);
     } catch (err) {
-      console.error('[auth/google] ID token verification failed:', err instanceof Error ? err.message : err);
-      res.status(401).json({ error: 'Google sign-in could not be verified. Please try again.' });
+      console.error('[auth/google] misconfigured:', err instanceof Error ? err.message : err);
+      res.status(503).json({ error: 'Google sign-in is not configured on the server.' });
       return;
     }
-    if (!decoded.email || decoded.email_verified === false) {
-      res.status(401).json({ error: 'Your Google account must have a verified email.' });
+    if (!identity) {
+      res.status(401).json({ error: 'Google sign-in could not be verified. Please try again.' });
       return;
     }
     const meta = extractRequestMeta(req);
     const profile = await getOrCreateUser({
-      uid: decoded.uid,
-      email: decoded.email.toLowerCase(),
-      displayName: typeof decoded.name === 'string' ? decoded.name : undefined,
+      uid: `google_${identity.sub}`,
+      email: identity.email,
+      displayName: identity.name,
     });
     const session = await createPersistentSession(
       { id: profile.id, uid: profile.uid, displayName: profile.displayName, email: profile.email },

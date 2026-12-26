@@ -48,12 +48,12 @@ export const api = {
       }),
     );
   },
-  async googleLogin(idToken: string) {
+  async googleLogin(accessToken: string) {
     return readJson<{ token: string; profile: UserProfile }>(
       await fetch('/api/auth/google', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({ accessToken }),
       }),
     );
   },

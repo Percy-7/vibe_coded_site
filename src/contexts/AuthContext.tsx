@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from 'react';
 import { api } from '../lib/api';
+import { GOOGLE_SIGNIN_SCOPE, requestGoogleAccessToken } from '../lib/googleAuth';
 import { clearSessionToken, getSessionToken, setSessionToken } from '../lib/session';
 import type { ThemeMode, UserProfile } from '../shared/models';
 import { useTheme } from './ThemeContext';
@@ -100,28 +101,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSigningIn(true);
     setAuthError(null);
     try {
-      // Lazy-load Firebase so it only ships when Google sign-in is used.
-      const { signInWithGoogle, logOut } = await import('../lib/firebase');
-      const cred = await signInWithGoogle();
-      const idToken = await cred.user.getIdToken();
-      const res = await api.googleLogin(idToken);
-      await logOut().catch(() => undefined); // app uses its own session from here on
+      const accessToken = await requestGoogleAccessToken(GOOGLE_SIGNIN_SCOPE);
+      const res = await api.googleLogin(accessToken);
       setSessionToken(res.token);
       setProfile(res.profile);
       applyThemeFromProfile(res.profile);
       return true;
     } catch (error) {
-      const code = (error as { code?: string })?.code ?? '';
       const message =
-        code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request'
-          ? null
-          : code === 'auth/unauthorized-domain'
-            ? 'This site\'s domain is not authorised for Google sign-in yet (add it in Firebase → Authentication → Settings → Authorized domains).'
-            : code === 'auth/popup-blocked'
-              ? 'Your browser blocked the Google popup. Please allow popups and try again.'
-              : error instanceof Error
-                ? error.message
-                : 'Google sign-in failed. Please try again.';
+        error instanceof Error ? error.message : 'Google sign-in failed. Please try again.';
       setAuthError(message);
       return false;
     } finally {

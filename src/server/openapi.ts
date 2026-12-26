@@ -17,7 +17,7 @@ export function buildOpenApiSpec() {
         bearerAuth: {
           type: 'http',
           scheme: 'bearer',
-          description: 'Opaque session token returned by /auth/login or /auth/register, or a Firebase ID token.',
+          description: 'Opaque session token returned by /auth/login or /auth/register.',
         },
         sessionCookie: {
           type: 'apiKey',

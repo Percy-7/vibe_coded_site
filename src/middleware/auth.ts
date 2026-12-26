@@ -1,6 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
 import { DatabaseUnavailableError } from '../db/index.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
 import { getSessionByToken, type SessionRecord } from '../server/authStore.ts';
 
 export const SESSION_COOKIE_NAME = 'navpal_session';
@@ -11,7 +10,7 @@ export interface AuthRequest extends Request {
     uid: string;
     email: string;
     name?: string;
-    authMethod: 'session' | 'firebase';
+    authMethod: 'session';
   };
   session?: SessionRecord;
   authSource?: 'bearer' | 'cookie';
@@ -110,24 +109,6 @@ export const requireAuth = async (
       };
       next();
       return;
-    }
-
-    // 2. Secondary path: allow verified Firebase ID tokens (JWT format) when sent via Authorization Bearer
-    if (source === 'bearer' && token.split('.').length === 3) {
-      try {
-        const decoded = await adminAuth.verifyIdToken(token);
-        req.authSource = 'bearer';
-        req.user = {
-          uid: decoded.uid,
-          email: decoded.email ?? '',
-          name: typeof decoded.name === 'string' ? decoded.name : undefined,
-          authMethod: 'firebase',
-        };
-        next();
-        return;
-      } catch {
-        // Fall through to 401
-      }
     }
 
     res.status(401).json({ error: 'Unauthorized: Invalid or expired session' });
