@@ -187,6 +187,29 @@ export const occasions = pgTable('occasions', {
   sortOrder: integer('sort_order').notNull().default(0),
 });
 
+// Emails / phones / Google accounts linked to one user. Only `verified` identities are trusted for matching.
+export const userIdentities = pgTable(
+  'user_identities',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    type: text('type').notNull(), // email | phone | google
+    value: text('value').notNull(), // normalized email / E.164-ish phone / google sub
+    verified: boolean('verified').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('user_identities_user_idx').on(table.userId),
+    // A verified identity belongs to exactly one account.
+    uniqueIndex('user_identities_verified_uidx')
+      .on(table.type, table.value)
+      .where(sql`${table.verified} = true`),
+    uniqueIndex('user_identities_user_value_uidx').on(table.userId, table.type, table.value),
+  ],
+);
+
 export const connections = pgTable(
   'connections',
   {
@@ -207,6 +230,8 @@ export const connections = pgTable(
     specialLabel: text('special_label'),
     checkinCadenceDays: integer('checkin_cadence_days').notNull().default(7),
     notes: text('notes').notNull().default(''),
+    email: text('email'),
+    phone: text('phone'),
     lastCheckinAt: timestamp('last_checkin_at'),
     reminderSnoozedUntil: timestamp('reminder_snoozed_until'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -362,6 +387,8 @@ export const gifts = pgTable(
     connectionId: integer('connection_id').references(() => connections.id, {
       onDelete: 'set null',
     }),
+    // Set when the gift was addressed to an email with no account yet; claimed on that email's verified sign-in.
+    recipientEmail: text('recipient_email'),
     occasionId: integer('occasion_id').references(() => occasions.id, {
       onDelete: 'set null',
     }),

@@ -22,6 +22,7 @@ import { DashboardView } from './features/dashboard/DashboardView';
 import { ConnectionsView } from './features/connections/ConnectionsView';
 import { GiftStudioView } from './features/studio/GiftStudioView';
 import { GiftsGalleryView } from './features/gifts/GiftsGalleryView';
+import { AccountView } from './features/account/AccountView';
 
 function AppRoutes() {
   const { profile, loading } = useAuth();
@@ -99,6 +100,14 @@ function AppRoutes() {
         element={
           <AppShell fullBleed>
             <GiftStudioView />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/account"
+        element={
+          <AppShell>
+            <AccountView />
           </AppShell>
         }
       />

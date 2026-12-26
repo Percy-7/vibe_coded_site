@@ -1,3 +1,4 @@
+import { findUserIdByUsername, findUserIdByVerifiedIdentity } from './identityService.ts';
 import { and, desc, eq, gte, or, sql } from 'drizzle-orm';
 import { assertDbForWrite, db, isDbConfigured } from '../db/index.ts';
 import { mockStore } from './mockStore.ts';
@@ -87,6 +88,17 @@ export async function getOrCreateUser(params: {
     return stripPassword(inserted[0]);
   } catch (error) {
     wrapDbError('getOrCreateUser failed', error);
+  }
+}
+
+export async function getUserById(userId: number) {
+  assertDbForWrite();
+  if (!isDbConfigured) return null;
+  try {
+    const [row] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+    return row ? stripPassword(row) : null;
+  } catch (error) {
+    wrapDbError('getUserById failed', error);
   }
 }
 
@@ -227,6 +239,8 @@ export async function createConnection(
     specialLabel?: string | null;
     checkinCadenceDays: number;
     notes: string;
+    email?: string | null;
+    phone?: string | null;
   },
 ) {
   assertDbForWrite();
@@ -243,6 +257,8 @@ export async function createConnection(
         specialLabel: input.specialLabel || null,
         checkinCadenceDays: input.checkinCadenceDays,
         notes: input.notes,
+        email: input.email ? input.email.trim().toLowerCase() : null,
+        phone: input.phone ? input.phone.trim() : null,
       })
       .returning();
     return created;
@@ -262,14 +278,19 @@ export async function updateConnection(
     specialLabel: string | null;
     checkinCadenceDays: number;
     notes: string;
+    email: string | null;
+    phone: string | null;
   }>,
 ) {
   assertDbForWrite();
   if (!isDbConfigured) return mockStore.updateConnection(userId, connectionId, input);
   try {
+    const patch = { ...input };
+    if (typeof patch.email === 'string') patch.email = patch.email.trim().toLowerCase() || null;
+    if (typeof patch.phone === 'string') patch.phone = patch.phone.trim() || null;
     const [updated] = await db
       .update(connections)
-      .set({ ...input, updatedAt: new Date() })
+      .set({ ...patch, updatedAt: new Date() })
       .where(and(eq(connections.userId, userId), eq(connections.id, connectionId)))
       .returning();
     return updated ?? null;
@@ -523,7 +544,21 @@ export async function getGiftById(userId: number, giftId: number) {
       )
       .limit(1);
 
-    return rows[0] ?? null;
+    const row = rows[0];
+    if (!row) return null;
+    if (row.userId !== userId) {
+      // Recipient view: tag as received and expose who it is from.
+      const [sender] = await db.select({ displayName: users.displayName }).from(users).where(eq(users.id, row.userId)).limit(1);
+      return {
+        ...row,
+        boundsJson: {
+          ...(row.boundsJson ?? { width: 1, height: 1, depth: 1, centerX: 0, centerY: 0, centerZ: 0, padding: 0 }),
+          direction: 'received' as const,
+          senderName: sender?.displayName || 'A friend',
+        },
+      };
+    }
+    return row;
   } catch (error) {
     wrapDbError('getGiftById failed', error);
   }
@@ -558,7 +593,18 @@ export async function listReceivedGifts(recipientUserId: number) {
       .innerJoin(users, eq(gifts.userId, users.id))
       .leftJoin(occasions, eq(gifts.occasionId, occasions.id))
       .where(eq(gifts.recipientUserId, recipientUserId))
-      .orderBy(desc(gifts.sentAt), desc(gifts.updatedAt));
+      .orderBy(desc(gifts.sentAt), desc(gifts.updatedAt))
+      .then((rows) =>
+        rows.map((r) => ({
+          ...r,
+          connectionId: null,
+          boundsJson: {
+            ...(r.boundsJson ?? { width: 1, height: 1, depth: 1, centerX: 0, centerY: 0, centerZ: 0, padding: 0 }),
+            direction: 'received' as const,
+            senderName: r.senderName,
+          },
+        })),
+      );
   } catch (error) {
     wrapDbError('listReceivedGifts failed', error);
   }
@@ -570,6 +616,8 @@ export async function sendGiftToRecipient(
   input: {
     recipientUserId?: number | null;
     connectionId?: number | null;
+    recipientEmail?: string | null;
+    recipientUsername?: string | null;
   },
 ) {
   assertDbForWrite();
@@ -589,6 +637,7 @@ export async function sendGiftToRecipient(
     }
 
     let resolvedRecipientUserId = input.recipientUserId ?? existing.recipientUserId ?? null;
+    let pendingEmail: string | null = existing.recipientEmail ?? null;
     const resolvedConnectionId = input.connectionId ?? existing.connectionId ?? null;
 
     if (resolvedConnectionId) {
@@ -603,6 +652,33 @@ export async function sendGiftToRecipient(
       if (!resolvedRecipientUserId && conn.connectedUserId) {
         resolvedRecipientUserId = conn.connectedUserId;
       }
+      // Contact details saved on the connection: match a registered account by VERIFIED identity only.
+      if (!resolvedRecipientUserId) {
+        const [full] = await db
+          .select({ email: connections.email, phone: connections.phone })
+          .from(connections)
+          .where(eq(connections.id, resolvedConnectionId))
+          .limit(1);
+        if (full?.email) {
+          resolvedRecipientUserId = await findUserIdByVerifiedIdentity('email', full.email);
+          if (!resolvedRecipientUserId && !pendingEmail) pendingEmail = full.email.trim().toLowerCase();
+        }
+        if (!resolvedRecipientUserId && full?.phone) {
+          resolvedRecipientUserId = await findUserIdByVerifiedIdentity('phone', full.phone);
+        }
+      }
+    }
+
+    if (!resolvedRecipientUserId && input.recipientUsername) {
+      resolvedRecipientUserId = await findUserIdByUsername(input.recipientUsername);
+      if (!resolvedRecipientUserId) {
+        return { status: 404 as const, error: `No user with the username "${input.recipientUsername.replace(/^@/, '')}".` };
+      }
+    }
+    if (!resolvedRecipientUserId && input.recipientEmail) {
+      const email = input.recipientEmail.trim().toLowerCase();
+      resolvedRecipientUserId = await findUserIdByVerifiedIdentity('email', email);
+      if (!resolvedRecipientUserId) pendingEmail = email;
     }
 
     if (resolvedRecipientUserId && resolvedRecipientUserId === senderUserId) {
@@ -615,6 +691,7 @@ export async function sendGiftToRecipient(
         .update(gifts)
         .set({
           recipientUserId: resolvedRecipientUserId,
+          recipientEmail: resolvedRecipientUserId ? null : pendingEmail,
           connectionId: resolvedConnectionId,
           visibility: resolvedRecipientUserId ? 'recipient' : existing.visibility,
           status: resolvedRecipientUserId ? 'delivered' : 'sent',

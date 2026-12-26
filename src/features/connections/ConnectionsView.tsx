@@ -25,6 +25,8 @@ interface FormState {
   specialLabel: string;
   checkinCadenceDays: number;
   notes: string;
+  email: string;
+  phone: string;
 }
 
 const DEFAULT_FORM: FormState = {
@@ -35,6 +37,8 @@ const DEFAULT_FORM: FormState = {
   specialLabel: 'Birthday',
   checkinCadenceDays: 7,
   notes: '',
+  email: '',
+  phone: '',
 };
 
 function formatRelative(iso: string | null): string {
@@ -124,6 +128,8 @@ export function ConnectionsView() {
       specialLabel: conn.specialLabel ?? 'Birthday',
       checkinCadenceDays: conn.checkinCadenceDays,
       notes: conn.notes,
+      email: conn.email ?? '',
+      phone: conn.phone ?? '',
     });
     setFormError(null);
     setModalOpen(true);
@@ -144,6 +150,8 @@ export function ConnectionsView() {
           name: form.name.trim(),
           specialDate: form.specialDate.trim() || null,
           specialLabel: form.specialDate.trim() ? form.specialLabel.trim() || 'Special day' : null,
+          email: form.email.trim() || null,
+          phone: form.phone.trim() || null,
         });
         showToast(`Updated ${res.connection.name}.`);
         if (selected?.id === editing.id) {
@@ -155,6 +163,8 @@ export function ConnectionsView() {
           name: form.name.trim(),
           specialDate: form.specialDate.trim() || null,
           specialLabel: form.specialDate.trim() ? form.specialLabel.trim() || 'Special day' : null,
+          email: form.email.trim() || null,
+          phone: form.phone.trim() || null,
         });
         showToast(`Added ${res.connection.name} to your circle.`);
       }
@@ -741,6 +751,40 @@ export function ConnectionsView() {
                   }}
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                Email (optional, lets you send them gifts)
+              </label>
+              <input
+                type="email"
+                value={form.email}
+                onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+                placeholder="friend@example.com"
+                className="w-full rounded-xl border px-3.5 py-2 text-sm outline-none"
+                style={{
+                  backgroundColor: 'var(--bg-mantle)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                Phone (optional)
+              </label>
+              <input
+                type="tel"
+                value={form.phone}
+                onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
+                placeholder="+91 98765 43210"
+                className="w-full rounded-xl border px-3.5 py-2 text-sm outline-none"
+                style={{
+                  backgroundColor: 'var(--bg-mantle)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              />
             </div>
 
             <div>

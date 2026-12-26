@@ -4,8 +4,19 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 
 dotenv.config();
 
+// `--soft` (used by the Vercel build): never fail the deploy; skip quietly if no database is configured.
+const soft = process.argv.includes('--soft');
+// Migrations need a session-capable connection, so prefer the non-pooling URL when the integration provides one.
+if (!process.env['DATABASE_URL'] && process.env['POSTGRES_URL_NON_POOLING']) {
+  process.env['DATABASE_URL'] = process.env['POSTGRES_URL_NON_POOLING'];
+}
+
 // Applies ./drizzle migrations. Uses DATABASE_URL / POSTGRES_URL / SQL_* if set, otherwise asks for the connection string.
 if (!process.env['DATABASE_URL'] && !process.env['POSTGRES_URL'] && !process.env['SQL_HOST']) {
+  if (soft) {
+    console.log('[migrate] No database configured; skipping migrations.');
+    process.exit(0);
+  }
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const answer = (await rl.question('Paste your database connection string (starts with postgres://) and press Enter:\n> ')).trim();
   rl.close();
@@ -26,7 +37,7 @@ try {
   console.log('Migrations applied. Your database is ready.');
 } catch (err) {
   console.error('Migration failed:', err instanceof Error ? err.message : err);
-  process.exitCode = 1;
+  process.exitCode = soft ? 0 : 1;
 } finally {
   await pool.end();
 }

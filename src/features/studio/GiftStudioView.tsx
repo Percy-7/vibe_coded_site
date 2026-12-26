@@ -199,6 +199,7 @@ export function GiftStudioView() {
   const [editingGiftId, setEditingGiftId] = useState<number | null>(
     giftIdParam ? Number(giftIdParam) : null,
   );
+  const receivedGiftIdRef = useRef<number | null>(null);
 
   // Wrapping & metadata form
   const [title, setTitle] = useState('Thoughtful Gift Diorama');
@@ -254,6 +255,7 @@ export function GiftStudioView() {
           const { gift } = await api.getGift(Number(giftIdParam));
           if (!active) return;
           setEditingGiftId(gift.id);
+          receivedGiftIdRef.current = gift.boundsJson?.direction === 'received' ? gift.id : null;
           setTitle(gift.title);
           setMessage(gift.message);
           setRecipientId(gift.connectionId ? String(gift.connectionId) : '');
@@ -550,6 +552,9 @@ export function GiftStudioView() {
         setIsWrapped(false);
         setIsAnimatingWrap(false);
         canvasRef.current?.clearWrapBox();
+        if (receivedGiftIdRef.current) {
+          void api.openReceivedGift(receivedGiftIdRef.current).catch(() => undefined);
+        }
       },
     });
   };

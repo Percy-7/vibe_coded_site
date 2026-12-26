@@ -5,8 +5,9 @@ Auth: email/name + password, plus Google OAuth 2.0 (Google Identity Services in 
 
 ## 1. Database (Supabase, or any Postgres)
 1. Create a Supabase project. Copy the **pooled** connection string (Connect → Transaction pooler, port 6543).
-2. Create the tables once from your machine: `DATABASE_URL='<string>' npm run db:migrate`
-   (default occasions are seeded automatically on first use).
+2. Tables are created/updated automatically on every Vercel deploy (the build runs `scripts/migrate.ts --soft` using
+   `POSTGRES_URL_NON_POOLING`). To run it by hand: `npm run db:migrate` (it will ask for the connection string).
+   Default occasions are seeded automatically on first use.
 
 ## 2. Google OAuth client
 1. console.cloud.google.com → create/select a project → APIs & Services → **OAuth consent screen** (External; add yourself as a test user while in testing).

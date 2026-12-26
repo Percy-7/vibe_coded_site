@@ -84,6 +84,8 @@ export interface ConnectionItem {
   specialLabel: string | null;
   checkinCadenceDays: number;
   notes: string;
+  email?: string | null;
+  phone?: string | null;
   lastCheckinAt: string | null;
   reminderSnoozedUntil: string | null;
   createdAt: string;
@@ -202,6 +204,8 @@ export interface GiftItem {
   sceneJson: DioramaObjectData[];
   boundsJson: GiftBoundsData | null;
   status: 'draft' | 'wrapped' | 'unwrapped_preview';
+  /** Present only on gifts someone else sent you (read-only for you). */
+  senderUserId?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -751,3 +755,17 @@ export const ACTIVITY_OPTIONS: {
   { value: 'file', label: 'Sent a custom gift', basePoints: 35, hint: 'Share a photo, PDF, note, audio clip, or keepsake file' },
   { value: 'gift', label: 'Crafted a 3D gift', basePoints: 20, hint: 'Made a personalized diorama keepsake' },
 ];
+
+export interface AccountIdentity {
+  id: number;
+  type: 'email' | 'phone' | 'google';
+  value: string;
+  verified: boolean;
+}
+
+export interface AccountInfo {
+  username: string | null;
+  displayName: string;
+  hasPassword: boolean;
+  identities: AccountIdentity[];
+}

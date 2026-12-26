@@ -230,6 +230,16 @@ export function AppShell({ children, fullBleed = false }: AppShellProps) {
                     {profile?.email}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    navigate('/account');
+                  }}
+                  className="w-full text-left px-3 py-2 text-sm rounded-lg transition-colors hover:opacity-90 cursor-pointer"
+                >
+                  Account & username
+                </button>
                 <div className="md:hidden border-b pb-1 mb-1" style={{ borderColor: 'var(--border-hairline)' }}>
                   <button
                     type="button"

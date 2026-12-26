@@ -5,6 +5,7 @@ import type {
   ConnectionItem,
   DashboardPayload,
   DioramaObjectData,
+  AccountInfo,
   GiftBoundsData,
   GiftItem,
   OccasionItem,
@@ -97,6 +98,8 @@ export const api = {
     specialLabel?: string | null;
     checkinCadenceDays: number;
     notes: string;
+    email?: string | null;
+    phone?: string | null;
   }) {
     return readJson<{ connection: ConnectionItem }>(
       await authFetch('/api/connections', {
@@ -115,6 +118,8 @@ export const api = {
       specialLabel: string | null;
       checkinCadenceDays: number;
       notes: string;
+      email: string | null;
+      phone: string | null;
     }>,
   ) {
     return readJson<{ connection: ConnectionItem }>(
@@ -161,6 +166,41 @@ export const api = {
   },
   async getGifts() {
     return readJson<{ gifts: GiftItem[] }>(await authFetch('/api/gifts'));
+  },
+  async getReceivedGifts() {
+    return readJson<{ gifts: GiftItem[] }>(await authFetch('/api/gifts/received'));
+  },
+  async sendGift(
+    id: number,
+    target: { connectionId?: number; recipientEmail?: string; recipientUsername?: string },
+  ) {
+    return readJson<{ gift: { status: string } }>(
+      await authFetch(`/api/gifts/${id}/send`, { method: 'POST', body: JSON.stringify(target) }),
+    );
+  },
+  async openReceivedGift(id: number) {
+    return readJson<unknown>(await authFetch(`/api/gifts/${id}/open`, { method: 'POST' }));
+  },
+  async getAccount() {
+    return readJson<AccountInfo>(await authFetch('/api/account'));
+  },
+  async setUsername(username: string) {
+    return readJson<AccountInfo>(
+      await authFetch('/api/account/username', { method: 'PUT', body: JSON.stringify({ username }) }),
+    );
+  },
+  async addIdentity(type: 'email' | 'phone', value: string) {
+    return readJson<AccountInfo>(
+      await authFetch('/api/account/identities', { method: 'POST', body: JSON.stringify({ type, value }) }),
+    );
+  },
+  async removeIdentity(id: number) {
+    return readJson<AccountInfo>(await authFetch(`/api/account/identities/${id}`, { method: 'DELETE' }));
+  },
+  async linkGoogle(accessToken: string) {
+    return readJson<AccountInfo>(
+      await authFetch('/api/account/link-google', { method: 'POST', body: JSON.stringify({ accessToken }) }),
+    );
   },
   async getGift(id: number) {
     return readJson<{ gift: GiftItem }>(await authFetch(`/api/gifts/${id}`));

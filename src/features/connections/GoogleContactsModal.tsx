@@ -269,6 +269,8 @@ export function GoogleContactsModal({
           specialLabel: contact.birthday ? 'Birthday' : null,
           checkinCadenceDays: 14,
           notes: buildContactNotes(contact),
+          email: contact.email,
+          phone: contact.phone,
         });
         successCount += 1;
       } catch {

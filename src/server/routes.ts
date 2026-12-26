@@ -14,6 +14,14 @@ import { ALL_MODEL_TYPES } from '../shared/models.ts';
 import { extractRequestMeta, logAuditEvent } from './audit.ts';
 import { verifyGoogleAccessToken } from './googleAuth.ts';
 import {
+  addIdentity,
+  claimPendingGifts,
+  findUserIdByVerifiedIdentity,
+  getAccount,
+  removeIdentity,
+  setUsername,
+} from './identityService.ts';
+import {
   createPersistentSession,
   authenticateAccount,
   confirmPasswordReset,
@@ -47,6 +55,7 @@ import {
 } from './notificationService.ts';
 import { buildOpenApiSpec } from './openapi.ts';
 import {
+  getUserById,
   createConnection,
   createGift,
   deleteConnection,
@@ -459,11 +468,27 @@ apiRouter.post('/auth/google', authRateLimiter, async (req, res) => {
       return;
     }
     const meta = extractRequestMeta(req);
-    const profile = await getOrCreateUser({
-      uid: `google_${identity.sub}`,
-      email: identity.email,
-      displayName: identity.name,
-    });
+    // Resolve which account this Google identity belongs to: linked Google id -> linked verified email -> new/legacy account.
+    let existingUserId =
+      (await findUserIdByVerifiedIdentity('google', identity.sub)) ??
+      (await findUserIdByVerifiedIdentity('email', identity.email));
+    let profile;
+    if (existingUserId) {
+      profile = await getUserById(existingUserId);
+    } else {
+      profile = await getOrCreateUser({
+        uid: `google_${identity.sub}`,
+        email: identity.email,
+        displayName: identity.name,
+      });
+    }
+    if (!profile) {
+      res.status(500).json({ error: 'Could not load your account.' });
+      return;
+    }
+    await addIdentity(profile.id, 'google', identity.sub, true);
+    await addIdentity(profile.id, 'email', identity.email, true);
+    await claimPendingGifts(profile.id);
     const session = await createPersistentSession(
       { id: profile.id, uid: profile.uid, displayName: profile.displayName, email: profile.email },
       meta,
@@ -610,6 +635,104 @@ apiRouter.patch('/profile', async (req: AuthRequest, res) => {
   }
 });
 
+// ---------- Account: username & linked identities ----------
+
+apiRouter.get('/account', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    res.json(await getAccount(user.id));
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.put('/account/username', async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ username: z.string().min(1).max(40) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a username.' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await setUsername(user.id, parsed.data.username);
+    if ('error' in result) {
+      res.status(409).json({ error: result.error });
+      return;
+    }
+    res.json(await getAccount(user.id));
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Unverified contact details (no email/SMS verification in this demo). Verified ones come from Google sign-in.
+apiRouter.post('/account/identities', async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({ type: z.enum(['email', 'phone']), value: z.string().trim().min(3).max(160) })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid email or phone number.' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await addIdentity(user.id, parsed.data.type, parsed.data.value, false);
+    if ('error' in result) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json(await getAccount(user.id));
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Link a Google account to the signed-in account (verifies the email, so pending gifts for it are delivered).
+apiRouter.post('/account/link-google', async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ accessToken: z.string().min(20).max(4096) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Missing Google credential.' });
+      return;
+    }
+    const identity = await verifyGoogleAccessToken(parsed.data.accessToken);
+    if (!identity) {
+      res.status(401).json({ error: 'Google account could not be verified.' });
+      return;
+    }
+    const user = await resolveUser(req);
+    for (const [type, value] of [['google', identity.sub], ['email', identity.email]] as const) {
+      const result = await addIdentity(user.id, type, value, true);
+      if ('error' in result) {
+        res.status(409).json({ error: result.error });
+        return;
+      }
+    }
+    await claimPendingGifts(user.id);
+    res.json(await getAccount(user.id));
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.delete('/account/identities/:id', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid identity ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    if (!(await removeIdentity(user.id, id))) {
+      res.status(404).json({ error: 'Identity not found' });
+      return;
+    }
+    res.json(await getAccount(user.id));
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
 apiRouter.get('/occasions', async (_req: AuthRequest, res) => {
   try {
     const items = await listOccasions();
@@ -638,6 +761,8 @@ const connectionSchema = z.object({
   specialLabel: z.string().trim().max(40).nullable().optional(),
   checkinCadenceDays: z.coerce.number().int().min(1).max(90).default(7),
   notes: z.string().trim().max(500).default(''),
+  email: z.string().trim().max(160).email('Enter a valid email').nullable().optional().or(z.literal('')),
+  phone: z.string().trim().max(32).nullable().optional(),
 });
 
 apiRouter.get('/connections', async (req: AuthRequest, res) => {
@@ -662,6 +787,8 @@ apiRouter.post('/connections', async (req: AuthRequest, res) => {
       ...parsed.data,
       specialDate: parsed.data.specialDate || null,
       specialLabel: parsed.data.specialLabel || null,
+      email: parsed.data.email || null,
+      phone: parsed.data.phone || null,
     });
     res.status(201).json({ connection: created });
   } catch (error) {
@@ -1285,6 +1412,8 @@ apiRouter.post('/gifts/:id/send', async (req: AuthRequest, res) => {
       .object({
         recipientUserId: z.coerce.number().int().positive().nullable().optional(),
         connectionId: z.coerce.number().int().positive().nullable().optional(),
+        recipientEmail: z.string().trim().email().max(160).nullable().optional(),
+        recipientUsername: z.string().trim().min(1).max(40).nullable().optional(),
       })
       .safeParse(req.body ?? {});
     if (!parsed.success) {

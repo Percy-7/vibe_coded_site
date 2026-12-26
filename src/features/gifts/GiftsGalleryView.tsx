@@ -8,6 +8,7 @@ import {
   Inbox,
   PackageOpen,
   Plus,
+  Send,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import {
 } from '../../shared/models';
 import { MACCHIATO_SWATCHES } from '../../shared/palette';
 import { ColorSwatchPicker } from '../../components/ColorSwatchPicker';
+import { SendGiftModal } from './SendGiftModal';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 type SectionTab = 'all' | 'crafted' | 'received';
@@ -108,11 +110,13 @@ function GiftCard({
   gift,
   onOpen,
   onEdit,
+  onSend,
   onDelete,
 }: {
   gift: GiftItem;
   onOpen: () => void;
   onEdit?: () => void;
+  onSend?: () => void;
   onDelete: () => void;
 }) {
   const received = isReceivedGift(gift);
@@ -216,6 +220,17 @@ function GiftCard({
           <span>Open & Unwrap</span>
         </button>
         <div className="flex items-center gap-1">
+          {onSend && (
+            <button
+              type="button"
+              onClick={onSend}
+              className="p-2 rounded-lg opacity-70 hover:opacity-100 cursor-pointer"
+              title="Send to someone"
+              aria-label={`Send ${gift.title}`}
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          )}
           {onEdit && (
             <button
               type="button"
@@ -227,16 +242,18 @@ function GiftCard({
               <Edit3 className="h-4 w-4" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={onDelete}
-            className="p-2 rounded-lg opacity-70 hover:opacity-100 cursor-pointer"
-            style={{ color: 'var(--danger)' }}
-            title="Delete gift"
-            aria-label={`Delete ${gift.title}`}
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
+          {gift.senderUserId === undefined && (
+            <button
+              type="button"
+              onClick={onDelete}
+              className="p-2 rounded-lg opacity-70 hover:opacity-100 cursor-pointer"
+              style={{ color: 'var(--danger)' }}
+              title="Delete gift"
+              aria-label={`Delete ${gift.title}`}
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -257,6 +274,7 @@ export function GiftsGalleryView() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [sendTarget, setSendTarget] = useState<GiftItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GiftItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -269,8 +287,13 @@ export function GiftsGalleryView() {
     setLoading(true);
     setError(null);
     try {
-      const [gRes, cRes] = await Promise.all([api.getGifts(), api.getConnections()]);
-      setGifts(gRes.gifts);
+      const [gRes, cRes, rRes] = await Promise.all([
+        api.getGifts(),
+        api.getConnections(),
+        api.getReceivedGifts().catch(() => ({ gifts: [] as GiftItem[] })),
+      ]);
+      // Gifts other people sent to this account are merged in as "received" (read-only).
+      setGifts([...gRes.gifts, ...rRes.gifts]);
       setConnections(cRes.connections);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load saved gifts.');
@@ -930,6 +953,7 @@ export function GiftsGalleryView() {
                       gift={gift}
                       onOpen={() => navigate(`/studio?giftId=${gift.id}&mode=unwrap`)}
                       onEdit={() => navigate(`/studio?giftId=${gift.id}`)}
+                      onSend={() => setSendTarget(gift)}
                       onDelete={() => setDeleteTarget(gift)}
                     />
                   ))}
@@ -938,6 +962,18 @@ export function GiftsGalleryView() {
             </section>
           )}
         </div>
+      )}
+
+      {sendTarget && (
+        <SendGiftModal
+          gift={sendTarget}
+          connections={connections}
+          onClose={() => setSendTarget(null)}
+          onSent={(msg) => {
+            setSendTarget(null);
+            showToast(msg);
+          }}
+        />
       )}
 
       {/* Log Received Gift Modal */}
