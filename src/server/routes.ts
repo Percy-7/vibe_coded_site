@@ -26,6 +26,7 @@ import {
   addIdentity,
   claimPendingGifts,
   findUserIdByVerifiedIdentity,
+  findUserIdByUsername,
   getAccount,
   removeIdentity,
   setUsername,
@@ -767,7 +768,9 @@ apiRouter.get('/dashboard', async (req: AuthRequest, res) => {
 
 // Connections (Manual Contacts + Mutual Registered Users)
 const connectionSchema = z.object({
-  name: z.string().trim().min(1, 'Name is required').max(60),
+  name: z.string().trim().max(60).optional(),
+  // Registered user's username: links the person to their account (name is auto-filled if left blank).
+  username: z.string().trim().max(40).nullable().optional(),
   relationship: z.string().trim().min(1).max(32).default('Friend'),
   avatarColor: z.string().trim().min(1).max(32).default('peach'),
   specialDate: z.string().trim().max(12).nullable().optional(),
@@ -777,6 +780,30 @@ const connectionSchema = z.object({
   email: z.string().trim().max(160).email('Enter a valid email').nullable().optional().or(z.literal('')),
   phone: z.string().trim().max(32).nullable().optional(),
 });
+
+
+async function resolveConnectionUsername(
+  ownerId: number,
+  username: string | null | undefined,
+): Promise<{ userId: number; displayName: string } | { error: string } | null> {
+  const key = (username ?? '').trim().replace(/^@/, '');
+  if (!key) return null;
+  const targetId = await findUserIdByUsername(key);
+  if (!targetId) return { error: `No one has the username "${key}" yet. Check the spelling, or add them by name instead.` };
+  if (targetId === ownerId) return { error: 'That is your own username.' };
+  const target = await getUserById(targetId);
+  return { userId: targetId, displayName: target?.displayName ?? key };
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  // wrapDbError nests the driver error a couple of levels deep, so walk the cause chain.
+  let e: unknown = error;
+  for (let depth = 0; depth < 5 && e; depth += 1) {
+    if ((e as { code?: string }).code === '23505') return true;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return false;
+}
 
 apiRouter.get('/connections', async (req: AuthRequest, res) => {
   try {
@@ -796,19 +823,36 @@ apiRouter.post('/connections', async (req: AuthRequest, res) => {
       return;
     }
     const user = await resolveUser(req);
+    const linked = await resolveConnectionUsername(user.id, parsed.data.username);
+    if (linked && 'error' in linked) {
+      res.status(404).json({ error: linked.error });
+      return;
+    }
+    const name = parsed.data.name || linked?.displayName;
+    if (!name) {
+      res.status(400).json({ error: 'Enter a name or a username.' });
+      return;
+    }
+    const { username: _u, ...rest } = parsed.data;
     const created = await createConnection(user.id, {
-      ...parsed.data,
+      ...rest,
+      name,
+      connectedUserId: linked?.userId ?? null,
       specialDate: parsed.data.specialDate || null,
       specialLabel: parsed.data.specialLabel || null,
       email: parsed.data.email || null,
       phone: parsed.data.phone || null,
     });
-    if (created && (created as { email?: string | null }).email) {
+    if (created && ((created as { email?: string | null }).email || linked)) {
       await deliverTaggedGiftsForConnection(user.id, created.id).catch(() => undefined);
       await deliverFilesForConnection(user.id, created.id).catch(() => undefined);
     }
     res.status(201).json({ connection: created });
   } catch (error) {
+    if (isUniqueViolation(error)) {
+      res.status(409).json({ error: 'That person is already in your circle.' });
+      return;
+    }
     handleError(res, error);
   }
 });
@@ -826,17 +870,31 @@ apiRouter.patch('/connections/:id', async (req: AuthRequest, res) => {
       return;
     }
     const user = await resolveUser(req);
-    const updated = await updateConnection(user.id, id, parsed.data);
+    const linked = await resolveConnectionUsername(user.id, parsed.data.username);
+    if (linked && 'error' in linked) {
+      res.status(404).json({ error: linked.error });
+      return;
+    }
+    const { username: _u, name: patchName, ...rest } = parsed.data;
+    const updated = await updateConnection(user.id, id, {
+      ...rest,
+      ...(patchName ? { name: patchName } : {}),
+      ...(linked ? { connectedUserId: linked.userId } : {}),
+    });
     if (!updated) {
       res.status(404).json({ error: 'Connection not found' });
       return;
     }
-    if ((updated as { email?: string | null }).email) {
+    if ((updated as { email?: string | null }).email || linked) {
       await deliverTaggedGiftsForConnection(user.id, id).catch(() => undefined);
       await deliverFilesForConnection(user.id, id).catch(() => undefined);
     }
     res.json({ connection: updated });
   } catch (error) {
+    if (isUniqueViolation(error)) {
+      res.status(409).json({ error: 'That person is already in your circle.' });
+      return;
+    }
     handleError(res, error);
   }
 });

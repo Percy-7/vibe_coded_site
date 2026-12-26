@@ -19,6 +19,7 @@ import { GoogleContactsModal } from './GoogleContactsModal';
 
 interface FormState {
   name: string;
+  username: string;
   relationship: string;
   avatarColor: string;
   specialDate: string;
@@ -31,6 +32,7 @@ interface FormState {
 
 const DEFAULT_FORM: FormState = {
   name: '',
+  username: '',
   relationship: 'Friend',
   avatarColor: 'peach',
   specialDate: '',
@@ -122,6 +124,7 @@ export function ConnectionsView() {
     setEditing(conn);
     setForm({
       name: conn.name,
+      username: conn.connectedUsername ?? '',
       relationship: conn.relationship,
       avatarColor: conn.avatarColor,
       specialDate: conn.specialDate ?? '',
@@ -138,8 +141,8 @@ export function ConnectionsView() {
 
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name.trim()) {
-      setFormError('Please enter a name.');
+    if (!form.name.trim() && !form.username.trim()) {
+      setFormError('Enter a name or a username.');
       return;
     }
     setSaving(true);
@@ -148,7 +151,8 @@ export function ConnectionsView() {
       if (editing) {
         const res = await api.updateConnection(editing.id, {
           ...form,
-          name: form.name.trim(),
+          name: form.name.trim() || undefined,
+          username: form.username.trim() || null,
           specialDate: form.specialDate.trim() || null,
           specialLabel: form.specialDate.trim() ? form.specialLabel.trim() || 'Special day' : null,
           email: form.email.trim() || null,
@@ -161,7 +165,8 @@ export function ConnectionsView() {
       } else {
         const res = await api.createConnection({
           ...form,
-          name: form.name.trim(),
+          name: form.name.trim() || undefined,
+          username: form.username.trim() || null,
           specialDate: form.specialDate.trim() || null,
           specialLabel: form.specialDate.trim() ? form.specialLabel.trim() || 'Special day' : null,
           email: form.email.trim() || null,
@@ -673,13 +678,34 @@ export function ConnectionsView() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-                  Name
+                  Their username (optional, if they use the app)
                 </label>
                 <input
                   type="text"
-                  required
+                  value={form.username}
+                  onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
+                  placeholder="@their_username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  className="w-full rounded-xl border px-3.5 py-2 text-sm outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-mantle)',
+                    borderColor: 'var(--border-hairline)',
+                  }}
+                />
+                <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Gifts and files you send them go straight to their account. Email and phone aren't needed.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
+                  Name {form.username.trim() ? '(optional, taken from their profile)' : ''}
+                </label>
+                <input
+                  type="text"
                   value={form.name}
                   onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                   placeholder="Maya, Mom, Aarav..."

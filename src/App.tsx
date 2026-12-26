@@ -23,6 +23,7 @@ import { ConnectionsView } from './features/connections/ConnectionsView';
 import { GiftStudioView } from './features/studio/GiftStudioView';
 import { GiftsGalleryView } from './features/gifts/GiftsGalleryView';
 import { AccountView } from './features/account/AccountView';
+import { UsernamePrompt } from './components/UsernamePrompt';
 
 function AppRoutes() {
   const { profile, loading } = useAuth();
@@ -78,6 +79,8 @@ function AppRoutes() {
   }
 
   return (
+    <>
+    <UsernamePrompt />
     <Routes>
       <Route
         path="/dashboard"
@@ -129,6 +132,7 @@ function AppRoutes() {
       />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
+    </>
   );
 }
 

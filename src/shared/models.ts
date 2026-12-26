@@ -87,6 +87,7 @@ export interface ConnectionItem {
   email?: string | null;
   phone?: string | null;
   isFavorite?: boolean;
+  connectedUsername?: string | null;
   lastCheckinAt: string | null;
   reminderSnoozedUntil: string | null;
   createdAt: string;

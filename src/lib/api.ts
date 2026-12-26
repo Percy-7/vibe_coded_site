@@ -93,7 +93,8 @@ export const api = {
     return readJson<{ connections: ConnectionItem[] }>(await authFetch('/api/connections'));
   },
   async createConnection(input: {
-    name: string;
+    name?: string;
+    username?: string | null;
     relationship: string;
     avatarColor: string;
     specialDate?: string | null;
@@ -114,6 +115,7 @@ export const api = {
     id: number,
     input: Partial<{
       name: string;
+      username: string | null;
       relationship: string;
       avatarColor: string;
       specialDate: string | null;

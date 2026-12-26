@@ -162,10 +162,21 @@ export async function claimFilesForUser(userId: number, emails: string[]): Promi
 export async function deliverFilesForConnection(senderUserId: number, connectionId: number): Promise<number> {
   requireDb();
   const [conn] = await db
-    .select({ email: connections.email })
+    .select({ email: connections.email, connectedUserId: connections.connectedUserId })
     .from(connections)
     .where(and(eq(connections.id, connectionId), eq(connections.userId, senderUserId)))
     .limit(1);
+  if (conn?.connectedUserId && conn.connectedUserId !== senderUserId) {
+    const pending = await db
+      .select({ id: sharedFiles.id, fileName: sharedFiles.fileName })
+      .from(sharedFiles)
+      .where(and(eq(sharedFiles.connectionId, connectionId), eq(sharedFiles.senderUserId, senderUserId), isNull(sharedFiles.recipientUserId)));
+    for (const p of pending) {
+      await db.update(sharedFiles).set({ recipientUserId: conn.connectedUserId, recipientEmail: null }).where(eq(sharedFiles.id, p.id));
+      await notifyReceived(conn.connectedUserId, senderUserId, p.id, p.fileName);
+    }
+    return pending.length;
+  }
   if (!conn?.email) return 0;
   const recipientId = await findUserIdByVerifiedIdentity('email', conn.email);
   if (!recipientId || recipientId === senderUserId) return 0;

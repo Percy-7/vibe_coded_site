@@ -1,5 +1,5 @@
 import { findUserIdByUsername, findUserIdByVerifiedIdentity } from './identityService.ts';
-import { and, desc, eq, gte, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gte, isNull, ne, or, sql } from 'drizzle-orm';
 import { assertDbForWrite, db, isDbConfigured } from '../db/index.ts';
 import { mockStore } from './mockStore.ts';
 import {
@@ -174,8 +174,9 @@ export async function listConnections(userId: number) {
   if (!isDbConfigured) return mockStore.listConnections(userId);
   try {
     const rows = await db
-      .select()
+      .select({ ...getTableColumns(connections), connectedUsername: users.usernameKey })
       .from(connections)
+      .leftJoin(users, eq(users.id, connections.connectedUserId))
       .where(eq(connections.userId, userId))
       .orderBy(desc(connections.isFavorite), desc(connections.createdAt));
 
@@ -241,6 +242,7 @@ export async function createConnection(
     notes: string;
     email?: string | null;
     phone?: string | null;
+    connectedUserId?: number | null;
   },
 ) {
   assertDbForWrite();
@@ -259,6 +261,9 @@ export async function createConnection(
         notes: input.notes,
         email: input.email ? input.email.trim().toLowerCase() : null,
         phone: input.phone ? input.phone.trim() : null,
+        ...(input.connectedUserId
+          ? { connectedUserId: input.connectedUserId, isRegisteredUser: true, status: 'accepted', acceptedAt: new Date() }
+          : {}),
       })
       .returning();
     return created;
@@ -280,12 +285,18 @@ export async function updateConnection(
     notes: string;
     email: string | null;
     phone: string | null;
+    connectedUserId: number;
   }>,
 ) {
   assertDbForWrite();
   if (!isDbConfigured) return mockStore.updateConnection(userId, connectionId, input);
   try {
-    const patch = { ...input };
+    const patch: Record<string, unknown> & typeof input = { ...input };
+    if (input.connectedUserId) {
+      patch.isRegisteredUser = true;
+      patch.status = 'accepted';
+      patch.acceptedAt = new Date();
+    }
     if (typeof patch.email === 'string') patch.email = patch.email.trim().toLowerCase() || null;
     if (typeof patch.phone === 'string') patch.phone = patch.phone.trim() || null;
     const [updated] = await db

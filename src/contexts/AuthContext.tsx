@@ -29,6 +29,8 @@ interface AuthContextValue {
   registerAccount: (input: RegisterInput) => Promise<boolean>;
   loginWithPassword: (input: { name: string; password: string }) => Promise<boolean>;
   loginWithGoogle: () => Promise<boolean>;
+  needsUsername: boolean;
+  dismissUsernamePrompt: (skip: boolean) => void;
   signOutUser: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   setProfile: (profile: UserProfile) => void;
@@ -42,6 +44,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [needsUsername, setNeedsUsername] = useState(false);
   const { setTheme } = useTheme();
 
   const applyThemeFromProfile = useCallback(
@@ -104,6 +107,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const accessToken = await requestGoogleAccessToken(GOOGLE_SIGNIN_SCOPE);
       const res = await api.googleLogin(accessToken);
       setSessionToken(res.token);
+      // Offer to pick a username right after Google sign-in (skippable; asked once per browser if skipped).
+      try {
+        const acct = await api.getAccount();
+        const skipped = window.localStorage.getItem(`kinfetti_username_skipped_${res.profile.id}`) === '1';
+        setNeedsUsername(!acct.username && !skipped);
+      } catch {
+        setNeedsUsername(false);
+      }
       setProfile(res.profile);
       applyThemeFromProfile(res.profile);
       return true;
@@ -117,9 +128,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [applyThemeFromProfile]);
 
+  const dismissUsernamePrompt = useCallback(
+    (skip: boolean) => {
+      if (skip && profile) {
+        window.localStorage.setItem(`kinfetti_username_skipped_${profile.id}`, '1');
+      }
+      setNeedsUsername(false);
+    },
+    [profile],
+  );
+
   const signOutUser = useCallback(async () => {
     await api.logout();
     clearSessionToken();
+    setNeedsUsername(false);
     setProfile(null);
   }, []);
 
@@ -144,6 +166,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         registerAccount,
         loginWithPassword,
         loginWithGoogle,
+        needsUsername,
+        dismissUsernamePrompt,
         signOutUser,
         refreshProfile,
         setProfile,
