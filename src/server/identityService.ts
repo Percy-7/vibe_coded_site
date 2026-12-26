@@ -1,6 +1,6 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { assertDbForWrite, db, isDbConfigured } from '../db/index.ts';
-import { giftRecipients, gifts, userIdentities, users } from '../db/schema.ts';
+import { connections, giftRecipients, gifts, userIdentities, users } from '../db/schema.ts';
 import { createNotification } from './notificationService.ts';
 
 export type IdentityType = 'email' | 'phone' | 'google';
@@ -149,7 +149,19 @@ export async function claimPendingGifts(userId: number): Promise<number> {
     .select({ id: gifts.id, senderId: gifts.userId, title: gifts.title })
     .from(gifts)
     .where(and(inArray(gifts.recipientEmail, emails), isNull(gifts.recipientUserId)));
-  const claimable = pending.filter((g) => g.senderId !== userId);
+  // Gifts the sender tagged to one of their connections whose saved email is this user's verified email,
+  // but that were never actually delivered (e.g. saved before delivery existed, or before the email was added).
+  const tagged = await db
+    .select({ id: gifts.id, senderId: gifts.userId, title: gifts.title })
+    .from(gifts)
+    .innerJoin(connections, and(eq(gifts.connectionId, connections.id), eq(connections.userId, gifts.userId)))
+    .where(and(inArray(connections.email, emails), isNull(gifts.recipientUserId), ne(gifts.status, 'draft')));
+  const seen = new Set<number>();
+  const claimable = [...pending, ...tagged].filter((g) => {
+    if (g.senderId === userId || seen.has(g.id)) return false;
+    seen.add(g.id);
+    return true;
+  });
   if (claimable.length === 0) return 0;
 
   const now = new Date();
@@ -158,10 +170,20 @@ export async function claimPendingGifts(userId: number): Promise<number> {
       .update(gifts)
       .set({ recipientUserId: userId, visibility: 'recipient', status: 'delivered', deliveredAt: now, updatedAt: now })
       .where(and(eq(gifts.id, g.id), isNull(gifts.recipientUserId)));
-    await db
+    const updatedRecipients = await db
       .update(giftRecipients)
       .set({ recipientUserId: userId, deliveryStatus: 'delivered', deliveredAt: now })
-      .where(and(eq(giftRecipients.giftId, g.id), isNull(giftRecipients.recipientUserId)));
+      .where(and(eq(giftRecipients.giftId, g.id), isNull(giftRecipients.recipientUserId)))
+      .returning({ id: giftRecipients.id });
+    if (updatedRecipients.length === 0) {
+      await db.insert(giftRecipients).values({
+        giftId: g.id,
+        recipientUserId: userId,
+        deliveryStatus: 'delivered',
+        sentAt: now,
+        deliveredAt: now,
+      });
+    }
     const [sender] = await db.select({ displayName: users.displayName }).from(users).where(eq(users.id, g.senderId)).limit(1);
     await createNotification({
       recipientUserId: userId,

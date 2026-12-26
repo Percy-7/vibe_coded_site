@@ -55,6 +55,7 @@ import {
 } from './notificationService.ts';
 import { buildOpenApiSpec } from './openapi.ts';
 import {
+  deliverTaggedGiftsForConnection,
   getUserById,
   createConnection,
   createGift,
@@ -790,6 +791,9 @@ apiRouter.post('/connections', async (req: AuthRequest, res) => {
       email: parsed.data.email || null,
       phone: parsed.data.phone || null,
     });
+    if (created && (created as { email?: string | null }).email) {
+      await deliverTaggedGiftsForConnection(user.id, created.id).catch(() => undefined);
+    }
     res.status(201).json({ connection: created });
   } catch (error) {
     handleError(res, error);
@@ -813,6 +817,9 @@ apiRouter.patch('/connections/:id', async (req: AuthRequest, res) => {
     if (!updated) {
       res.status(404).json({ error: 'Connection not found' });
       return;
+    }
+    if ((updated as { email?: string | null }).email) {
+      await deliverTaggedGiftsForConnection(user.id, id).catch(() => undefined);
     }
     res.json({ connection: updated });
   } catch (error) {

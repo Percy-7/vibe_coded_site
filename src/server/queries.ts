@@ -1,5 +1,5 @@
 import { findUserIdByUsername, findUserIdByVerifiedIdentity } from './identityService.ts';
-import { and, desc, eq, gte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, ne, or, sql } from 'drizzle-orm';
 import { assertDbForWrite, db, isDbConfigured } from '../db/index.ts';
 import { mockStore } from './mockStore.ts';
 import {
@@ -1022,4 +1022,30 @@ export async function getDashboardData(userId: number) {
   } catch (error) {
     wrapDbError('getDashboardData failed', error);
   }
+}
+
+/**
+ * After a connection's email changes: deliver every non-draft gift the sender tagged to that connection that
+ * hasn't been delivered yet. Gifts for emails with no account yet are claimed on that person's verified sign-in.
+ */
+export async function deliverTaggedGiftsForConnection(senderUserId: number, connectionId: number) {
+  assertDbForWrite();
+  if (!isDbConfigured) return 0;
+  const undelivered = await db
+    .select({ id: gifts.id })
+    .from(gifts)
+    .where(
+      and(
+        eq(gifts.userId, senderUserId),
+        eq(gifts.connectionId, connectionId),
+        isNull(gifts.recipientUserId),
+        ne(gifts.status, 'draft'),
+      ),
+    );
+  let delivered = 0;
+  for (const g of undelivered) {
+    const res = await sendGiftToRecipient(senderUserId, g.id, { connectionId });
+    if (res.status === 200 && res.gift?.status === 'delivered') delivered += 1;
+  }
+  return delivered;
 }
