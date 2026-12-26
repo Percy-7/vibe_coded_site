@@ -177,7 +177,7 @@ export async function listConnections(userId: number) {
       .select()
       .from(connections)
       .where(eq(connections.userId, userId))
-      .orderBy(desc(connections.createdAt));
+      .orderBy(desc(connections.isFavorite), desc(connections.createdAt));
 
     const checkinCounts = await db
       .select({
@@ -1048,4 +1048,19 @@ export async function deliverTaggedGiftsForConnection(senderUserId: number, conn
     if (res.status === 200 && res.gift?.status === 'delivered') delivered += 1;
   }
   return delivered;
+}
+
+export async function setConnectionFavorite(userId: number, connectionId: number, isFavorite: boolean) {
+  assertDbForWrite();
+  if (!isDbConfigured) return null;
+  try {
+    const [updated] = await db
+      .update(connections)
+      .set({ isFavorite })
+      .where(and(eq(connections.userId, userId), eq(connections.id, connectionId)))
+      .returning({ id: connections.id, isFavorite: connections.isFavorite });
+    return updated ?? null;
+  } catch (error) {
+    wrapDbError('setConnectionFavorite failed', error);
+  }
 }

@@ -196,7 +196,9 @@ export function ConnectionsView() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return connections.filter((c) => {
+    // Favourites first; Array.sort is stable so the existing order is kept within each group.
+    const ordered = [...connections].sort((a, b) => Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite)));
+    return ordered.filter((c) => {
       const matchesRel =
         relationshipFilter === 'All' || c.relationship === relationshipFilter;
       const matchesSearch =
@@ -207,6 +209,19 @@ export function ConnectionsView() {
       return matchesRel && matchesSearch;
     });
   }, [connections, search, relationshipFilter]);
+
+  const toggleFavorite = async (conn: ConnectionItem) => {
+    const next = !conn.isFavorite;
+    const apply = (value: boolean) =>
+      setConnections((list) => list.map((c) => (c.id === conn.id ? { ...c, isFavorite: value } : c)));
+    apply(next); // optimistic
+    try {
+      await api.setFavorite(conn.id, next);
+    } catch (err) {
+      apply(!next);
+      showToast(err instanceof Error ? err.message : 'Could not update favourite.', 'error');
+    }
+  };
 
   const filterOptions = ['All', ...RELATIONSHIP_OPTIONS];
 
@@ -401,6 +416,17 @@ export function ConnectionsView() {
                     </div>
                   </button>
                   <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void toggleFavorite(conn)}
+                      className="p-1.5 rounded-lg cursor-pointer transition-opacity"
+                      style={{ color: conn.isFavorite ? 'var(--danger)' : undefined, opacity: conn.isFavorite ? 1 : 0.65 }}
+                      aria-label={conn.isFavorite ? `Remove ${conn.name} from favourites` : `Add ${conn.name} to favourites`}
+                      aria-pressed={Boolean(conn.isFavorite)}
+                      title={conn.isFavorite ? 'Favourite' : 'Add to favourites'}
+                    >
+                      <Heart className="h-4 w-4" fill={conn.isFavorite ? 'currentColor' : 'none'} />
+                    </button>
                     <button
                       type="button"
                       onClick={() => openEditModal(conn)}

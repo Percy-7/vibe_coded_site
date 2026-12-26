@@ -265,6 +265,7 @@ export const connections = pgTable(
     notes: text('notes').notNull().default(''),
     email: text('email'),
     phone: text('phone'),
+    isFavorite: boolean('is_favorite').notNull().default(false),
     lastCheckinAt: timestamp('last_checkin_at'),
     reminderSnoozedUntil: timestamp('reminder_snoozed_until'),
     createdAt: timestamp('created_at').defaultNow().notNull(),

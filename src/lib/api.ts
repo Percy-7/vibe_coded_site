@@ -208,6 +208,14 @@ export const api = {
   async getGifts() {
     return readJson<{ gifts: GiftItem[] }>(await authFetch('/api/gifts'));
   },
+  async setFavorite(connectionId: number, isFavorite: boolean) {
+    return readJson<{ id: number; isFavorite: boolean }>(
+      await authFetch(`/api/connections/${connectionId}/favorite`, {
+        method: 'PUT',
+        body: JSON.stringify({ isFavorite }),
+      }),
+    );
+  },
   async getReceivedGifts() {
     return readJson<{ gifts: GiftItem[] }>(await authFetch('/api/gifts/received'));
   },

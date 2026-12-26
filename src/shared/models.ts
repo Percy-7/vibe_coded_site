@@ -86,6 +86,7 @@ export interface ConnectionItem {
   notes: string;
   email?: string | null;
   phone?: string | null;
+  isFavorite?: boolean;
   lastCheckinAt: string | null;
   reminderSnoozedUntil: string | null;
   createdAt: string;

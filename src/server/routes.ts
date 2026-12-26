@@ -64,6 +64,7 @@ import {
 } from './notificationService.ts';
 import { buildOpenApiSpec } from './openapi.ts';
 import {
+  setConnectionFavorite,
   deliverTaggedGiftsForConnection,
   getUserById,
   createConnection,
@@ -835,6 +836,27 @@ apiRouter.patch('/connections/:id', async (req: AuthRequest, res) => {
       await deliverFilesForConnection(user.id, id).catch(() => undefined);
     }
     res.json({ connection: updated });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Dedicated route so toggling a favourite never touches (or resets) the other connection fields.
+apiRouter.put('/connections/:id/favorite', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    const parsed = z.object({ isFavorite: z.boolean() }).safeParse(req.body);
+    if (!id || !parsed.success) {
+      res.status(400).json({ error: 'Invalid request' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const updated = await setConnectionFavorite(user.id, id, parsed.data.isFavorite);
+    if (!updated) {
+      res.status(404).json({ error: 'Connection not found' });
+      return;
+    }
+    res.json(updated);
   } catch (error) {
     handleError(res, error);
   }
