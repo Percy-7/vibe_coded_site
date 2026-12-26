@@ -200,6 +200,7 @@ export function GiftStudioView() {
     giftIdParam ? Number(giftIdParam) : null,
   );
   const receivedGiftIdRef = useRef<number | null>(null);
+  const autoSentRef = useRef<Set<number>>(new Set());
 
   // Wrapping & metadata form
   const [title, setTitle] = useState('Thoughtful Gift Diorama');
@@ -607,19 +608,37 @@ export function GiftStudioView() {
         status: saveStatus,
       };
 
+      // Deliver to the chosen recipient (once per gift in this session) when the gift is wrapped, not a draft.
+      const deliverIfNeeded = async (giftId: number): Promise<string | null> => {
+        if (!recipientId || saveStatus === 'draft' || autoSentRef.current.has(giftId)) return null;
+        const conn = connections.find((c) => String(c.id) === recipientId);
+        try {
+          const sent = await api.sendGift(giftId, { connectionId: Number(recipientId) });
+          autoSentRef.current.add(giftId);
+          if (sent.gift.status === 'delivered') return ` Delivered to ${conn?.name ?? 'your friend'}.`;
+          return conn?.email
+            ? ` Sent to ${conn.name}: it will appear once they sign in with Google as ${conn.email}.`
+            : ` ${conn?.name ?? 'This person'} has no email saved, so it can't reach them yet. Add their email under Connections, then press Send on the gift in your gallery.`;
+        } catch (err) {
+          return ` Couldn't deliver it: ${err instanceof Error ? err.message : 'unknown error'}.`;
+        }
+      };
+
       if (editingGiftId) {
         await api.updateGift(editingGiftId, payload);
-        showToast('Gift changes saved.');
+        const note = await deliverIfNeeded(editingGiftId);
+        showToast(`Gift changes saved.${note ?? ''}`);
       } else {
         const res = await api.createGift(payload);
         setEditingGiftId(res.gift.id);
         if (res.rewardFeedback) {
           void refreshProfile();
         }
+        const note = await deliverIfNeeded(res.gift.id);
         showToast(
-          res.rewardFeedback
+          (res.rewardFeedback
             ? `Gift saved! ${res.rewardFeedback}`
-            : 'Gift saved to your gallery!',
+            : 'Gift saved to your gallery!') + (note ?? ''),
         );
       }
     } catch (err) {

@@ -128,8 +128,9 @@ export function ConnectionsView() {
       specialLabel: conn.specialLabel ?? 'Birthday',
       checkinCadenceDays: conn.checkinCadenceDays,
       notes: conn.notes,
-      email: conn.email ?? '',
-      phone: conn.phone ?? '',
+      // People imported from Google Contacts before email fields existed have it in their notes.
+      email: conn.email ?? conn.notes.match(/^Email:\s*(\S+)/m)?.[1] ?? '',
+      phone: conn.phone ?? conn.notes.match(/^Phone:\s*(.+)$/m)?.[1]?.trim() ?? '',
     });
     setFormError(null);
     setModalOpen(true);
