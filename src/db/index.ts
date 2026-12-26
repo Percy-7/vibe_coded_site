@@ -8,8 +8,29 @@ declare global {
 
 export const isProdEnv = process.env['NODE_ENV'] === 'production';
 
+// Vercel/Supabase/Neon integrations expose a single connection string; accept it as an alternative to SQL_*.
+const connectionUrl =
+  process.env['DATABASE_URL'] || process.env['POSTGRES_URL'] || process.env['POSTGRES_URL_NON_POOLING'] || '';
+
+function fromUrl() {
+  if (!connectionUrl || process.env['SQL_HOST']) return null;
+  try {
+    const u = new URL(connectionUrl);
+    return {
+      host: u.hostname,
+      port: u.port ? Number(u.port) : 5432,
+      user: decodeURIComponent(u.username),
+      password: decodeURIComponent(u.password),
+      database: u.pathname.replace(/^\//, '') || 'postgres',
+    };
+  } catch {
+    return null;
+  }
+}
+const urlParts = fromUrl();
+
 export const isDbConfigured = Boolean(
-  process.env['SQL_HOST'] && process.env['SQL_DB_NAME'] && process.env['SQL_USER'],
+  urlParts || (process.env['SQL_HOST'] && process.env['SQL_DB_NAME'] && process.env['SQL_USER']),
 );
 
 export class DatabaseUnavailableError extends Error {
@@ -32,21 +53,23 @@ export function assertDbForWrite(): void {
 
 export function getPoolConfig() {
   if (!isDbConfigured) return null;
+  // Managed Postgres via URL defaults to TLS without CA verification unless SQL_SSL says otherwise.
+  const sslMode = process.env['SQL_SSL'] ?? (urlParts ? 'no-verify' : 'false');
   return {
-    host: process.env['SQL_HOST'],
-    port: process.env['SQL_PORT'] ? Number(process.env['SQL_PORT']) : undefined,
-    user: process.env['SQL_USER'],
-    password: process.env['SQL_PASSWORD'],
-    database: process.env['SQL_DB_NAME'],
+    host: urlParts?.host ?? process.env['SQL_HOST'],
+    port: urlParts?.port ?? (process.env['SQL_PORT'] ? Number(process.env['SQL_PORT']) : undefined),
+    user: urlParts?.user ?? process.env['SQL_USER'],
+    password: urlParts?.password ?? process.env['SQL_PASSWORD'],
+    database: urlParts?.database ?? process.env['SQL_DB_NAME'],
     // Serverless: one connection per instance; put a pooler (e.g. Supabase pooler / PgBouncer) in front.
     max: Number(process.env['SQL_POOL_MAX']) || (process.env['VERCEL'] ? 1 : 10),
     connectionTimeoutMillis: 15000,
     idleTimeoutMillis: process.env['VERCEL'] ? 10000 : undefined,
     // 'true' = verify certificate; 'no-verify' = TLS without CA verification (needed for some managed poolers)
     ssl:
-      process.env['SQL_SSL'] === 'true'
+      sslMode === 'true'
         ? { rejectUnauthorized: true }
-        : process.env['SQL_SSL'] === 'no-verify'
+        : sslMode === 'no-verify'
           ? { rejectUnauthorized: false }
           : false,
   };

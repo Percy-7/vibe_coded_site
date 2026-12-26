@@ -35,6 +35,7 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
   const {
     registerAccount,
     loginWithPassword,
+    loginWithGoogle,
     signingIn,
     authError,
     clearAuthError,
@@ -517,6 +518,26 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
                   : mode === 'register'
                     ? 'Continue to Kinfetti'
                     : 'Sign in & continue'}
+              </button>
+
+              <div className="flex items-center gap-3" aria-hidden="true">
+                <div className="h-px flex-1" style={{ backgroundColor: 'var(--border-hairline)' }} />
+                <span className="text-xs" style={{ color: 'var(--text-muted)' }}>or</span>
+                <div className="h-px flex-1" style={{ backgroundColor: 'var(--border-hairline)' }} />
+              </div>
+
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void loginWithGoogle()}
+                className="w-full flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl font-semibold text-sm disabled:opacity-60 cursor-pointer"
+                style={{
+                  border: '1px solid var(--border-hairline)',
+                  color: 'var(--text-primary)',
+                  backgroundColor: 'var(--bg-surface, transparent)',
+                }}
+              >
+                Continue with Google
               </button>
 
               <p className="text-xs leading-relaxed text-center" style={{ color: 'var(--text-muted)' }}>

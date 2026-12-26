@@ -12,7 +12,9 @@ import {
 import type { FestivalRegion } from '../shared/festivals.ts';
 import { ALL_MODEL_TYPES } from '../shared/models.ts';
 import { extractRequestMeta, logAuditEvent } from './audit.ts';
+import { adminAuth } from '../lib/firebase-admin.ts';
 import {
+  createPersistentSession,
   authenticateAccount,
   confirmPasswordReset,
   getLoginHistoryForUser,
@@ -434,6 +436,51 @@ apiRouter.post('/auth/password-reset/confirm', resetRateLimiter, async (req, res
 // ---------- Public Festival Detection Endpoints ----------
 
 const VALID_REGIONS = new Set<FestivalRegion>(['all', 'north', 'east', 'west', 'south']);
+
+// Google sign-in: client signs in with Firebase (Google provider), sends the Firebase ID token here,
+// and receives the app's own session token (same shape as /auth/login).
+apiRouter.post('/auth/google', authRateLimiter, async (req, res) => {
+  try {
+    const parsed = z.object({ idToken: z.string().min(20).max(4096) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Missing Google credential.' });
+      return;
+    }
+    let decoded;
+    try {
+      decoded = await adminAuth.verifyIdToken(parsed.data.idToken);
+    } catch (err) {
+      console.error('[auth/google] ID token verification failed:', err instanceof Error ? err.message : err);
+      res.status(401).json({ error: 'Google sign-in could not be verified. Please try again.' });
+      return;
+    }
+    if (!decoded.email || decoded.email_verified === false) {
+      res.status(401).json({ error: 'Your Google account must have a verified email.' });
+      return;
+    }
+    const meta = extractRequestMeta(req);
+    const profile = await getOrCreateUser({
+      uid: decoded.uid,
+      email: decoded.email.toLowerCase(),
+      displayName: typeof decoded.name === 'string' ? decoded.name : undefined,
+    });
+    const session = await createPersistentSession(
+      { id: profile.id, uid: profile.uid, displayName: profile.displayName, email: profile.email },
+      meta,
+    );
+    await logAuditEvent({
+      actorUserId: profile.id,
+      action: 'auth.google',
+      entityType: 'user',
+      entityId: profile.id,
+      ...meta,
+    });
+    setSessionCookies(res, session, req.secure || req.headers['x-forwarded-proto'] === 'https');
+    res.json({ token: session.token, profile });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
 
 apiRouter.get('/festivals', async (req, res) => {
   try {

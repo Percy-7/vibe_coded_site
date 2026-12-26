@@ -146,6 +146,11 @@ export async function listOccasions() {
   assertDbForWrite();
   if (!isDbConfigured) return mockStore.listOccasions();
   try {
+    const rows = await db.select().from(occasions).orderBy(occasions.sortOrder, occasions.id);
+    if (rows.length > 0) return rows;
+    // Fresh database: seed the default occasions once (idempotent on slug).
+    const defaults = (await mockStore.listOccasions()).map(({ id: _id, ...rest }) => rest);
+    await db.insert(occasions).values(defaults).onConflictDoNothing({ target: occasions.slug });
     return await db.select().from(occasions).orderBy(occasions.sortOrder, occasions.id);
   } catch (error) {
     wrapDbError('listOccasions failed', error);

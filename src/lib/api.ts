@@ -48,6 +48,15 @@ export const api = {
       }),
     );
   },
+  async googleLogin(idToken: string) {
+    return readJson<{ token: string; profile: UserProfile }>(
+      await fetch('/api/auth/google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }),
+    );
+  },
   async logout() {
     await authFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
   },

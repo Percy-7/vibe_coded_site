@@ -1,13 +1,23 @@
-# Deploying to Vercel
+# Deploying to Vercel (demo setup)
 
-Architecture: static Vite frontend + one serverless function (`api/index.ts`, the Express app) + Vercel Cron.
+Architecture: static Vite frontend + one serverless function (`api/index.ts`, the Express app) + one daily Vercel Cron.
 
-1. Import the repo in Vercel (framework preset: Vite; `vercel.json` sets everything else).
-2. Set env vars (see `.env.example`): `SQL_HOST`, `SQL_PORT`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD`,
-   `SQL_SSL` (`true` or `no-verify`), `SESSION_SECRET`, `ALLOWED_ORIGINS` (your Vercel URL), `CRON_SECRET`,
-   plus the Firebase / FCM / calendar keys you use. Use a **pooled** DB host (e.g. Supabase pooler, port 6543).
-3. Run migrations once from your machine: `drizzle-kit` using `src/db/drizzle.config.ts` (SQL_ADMIN_* vars).
-4. Reminders: `vercel.json` runs `/api/cron/all` daily at 08:00 IST (02:30 UTC). Hobby plan allows daily crons only;
-   Pro allows finer schedules (e.g. add a `*/15` entry for `/api/cron/navpal-push-retry`).
+## 1. Database (Supabase, or any Postgres)
+1. Create a Supabase project. Copy the **pooled** connection string (Connect → Transaction pooler, port 6543).
+2. Create the tables once, from your machine: `DATABASE_URL='<string>' npm run db:migrate`
+   (applies `drizzle/0000_*.sql`; default occasions are seeded automatically on first use).
 
-Local dev is unchanged: `npm run dev` (runs `server.ts`, including the pg-boss scheduler).
+## 2. Google sign-in (Firebase Google provider)
+1. Firebase console → Authentication → Sign-in method → enable **Google**. (The project is the one in `firebase-applet-config.json`;
+   swap that file for your own Firebase project's web config if you don't control it.)
+2. Authentication → Settings → **Authorized domains** → add your Vercel domain (e.g. `your-app.vercel.app`) and any custom domain.
+   A missing domain is the usual cause of "something went wrong" on Google sign-in.
+3. Google Contacts import additionally needs the People API enabled and `contacts.readonly` on the OAuth consent screen.
+
+## 3. Vercel
+Import the repo (Vite preset; `vercel.json` handles the rest). Environment variables:
+`DATABASE_URL`, `SESSION_SECRET` (32+ random bytes), `CRON_SECRET` (random), `ALLOWED_ORIGINS` (your Vercel URL, no trailing slash).
+Optional: `FIREBASE_PROJECT_ID`, FCM / calendar keys.
+
+Reminders run via `/api/cron/all` once a day (08:00 IST). Hobby plan = daily crons only.
+Local dev is unchanged: `npm run dev`.
