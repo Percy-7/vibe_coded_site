@@ -48,6 +48,9 @@ async function executeJob(name: JobName) {
 }
 
 export async function startScheduler(): Promise<{ enabled: boolean; reason?: string }> {
+  if (process.env['VERCEL']) {
+    return { enabled: false, reason: 'Serverless runtime: jobs are driven by Vercel Cron (/api/cron/all).' };
+  }
   if (process.env['SCHEDULER_ENABLED'] === 'false') {
     return { enabled: false, reason: 'SCHEDULER_ENABLED=false' };
   }

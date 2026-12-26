@@ -218,9 +218,6 @@ export function buildOpenApiSpec() {
       '/jobs/status': {
         get: { summary: 'Get persistent pg-boss scheduler status and registered jobs', responses: { '200': { description: 'Scheduler status' } } },
       },
-      '/jobs/trigger': {
-        post: { summary: 'Safely trigger an idempotent reminder, sync, or maintenance job manually', responses: { '200': { description: 'Job run result' } } },
-      },
     },
   };
 }

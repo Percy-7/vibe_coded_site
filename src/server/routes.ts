@@ -67,7 +67,7 @@ import {
   updateGiftStatus,
   updateUserProfile,
 } from './queries.ts';
-import { getSchedulerStatus, JOB_NAMES, triggerJobNow, type JobName } from './scheduler.ts';
+import { getSchedulerStatus } from './scheduler.ts';
 import {
   blockUser,
   getRelationshipPreferences,
@@ -1471,35 +1471,11 @@ apiRouter.delete('/device-tokens', async (req: AuthRequest, res) => {
 });
 
 // Scheduler Status & Safe Manual Triggers
-const VALID_JOBS = new Set<string>(Object.values(JOB_NAMES));
 
 apiRouter.get('/jobs/status', (_req: AuthRequest, res) => {
   res.json({ scheduler: getSchedulerStatus() });
 });
 
-apiRouter.post('/jobs/trigger', async (req: AuthRequest, res) => {
-  try {
-    const parsed = z.object({ jobName: z.string().trim() }).safeParse(req.body);
-    if (!parsed.success || !VALID_JOBS.has(parsed.data.jobName)) {
-      res.status(400).json({
-        error: 'Invalid jobName',
-        allowedJobs: Array.from(VALID_JOBS),
-      });
-      return;
-    }
-    const user = await resolveUser(req);
-    const result = await triggerJobNow(parsed.data.jobName as JobName);
-    await logAuditEvent({
-      actorUserId: user.id,
-      action: 'jobs.trigger',
-      entityType: 'job',
-      entityId: parsed.data.jobName,
-      ...extractRequestMeta(req),
-    });
-    res.json(result);
-  } catch (error) {
-    handleError(res, error);
-  }
-});
+// Job triggering is handled by the secret-protected /api/cron/:job endpoint (see cron.ts).
 
 export { apiRouter };

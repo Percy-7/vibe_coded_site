@@ -38,9 +38,17 @@ export function getPoolConfig() {
     user: process.env['SQL_USER'],
     password: process.env['SQL_PASSWORD'],
     database: process.env['SQL_DB_NAME'],
-    max: Number(process.env['SQL_POOL_MAX']) || 10,
+    // Serverless: one connection per instance; put a pooler (e.g. Supabase pooler / PgBouncer) in front.
+    max: Number(process.env['SQL_POOL_MAX']) || (process.env['VERCEL'] ? 1 : 10),
     connectionTimeoutMillis: 15000,
-    ssl: process.env['SQL_SSL'] === 'true' ? { rejectUnauthorized: true } : false,
+    idleTimeoutMillis: process.env['VERCEL'] ? 10000 : undefined,
+    // 'true' = verify certificate; 'no-verify' = TLS without CA verification (needed for some managed poolers)
+    ssl:
+      process.env['SQL_SSL'] === 'true'
+        ? { rejectUnauthorized: true }
+        : process.env['SQL_SSL'] === 'no-verify'
+          ? { rejectUnauthorized: false }
+          : false,
   };
 }
 
