@@ -1,0 +1,1505 @@
+import { Router, type Response } from 'express';
+import rateLimit from 'express-rate-limit';
+import { z } from 'zod';
+import { DatabaseUnavailableError, isDbConfigured, isProdEnv } from '../db/index.ts';
+import {
+  extractRawSessionToken,
+  REFRESH_COOKIE_NAME,
+  requireAuth,
+  SESSION_COOKIE_NAME,
+  type AuthRequest,
+} from '../middleware/auth.ts';
+import type { FestivalRegion } from '../shared/festivals.ts';
+import { ALL_MODEL_TYPES } from '../shared/models.ts';
+import { extractRequestMeta, logAuditEvent } from './audit.ts';
+import {
+  authenticateAccount,
+  confirmPasswordReset,
+  getLoginHistoryForUser,
+  listActiveSessionsForUser,
+  REFRESH_TTL_MS,
+  refreshSessionToken,
+  registerAccount,
+  requestPasswordReset,
+  revokeSessionByIdForUser,
+  revokeSessionByToken,
+  SESSION_TTL_MS,
+} from './authStore.ts';
+import { isFcmConfigured } from './fcm.ts';
+import { getFestivalState } from './festivals/detector.ts';
+import {
+  createImportantDate,
+  deleteImportantDate,
+  listImportantDates,
+  updateImportantDate,
+} from './importantDatesService.ts';
+import {
+  getNotificationPreferences,
+  listDeviceTokensForUser,
+  listNotificationsForUser,
+  markAllNotificationsRead,
+  markNotificationRead,
+  registerDeviceToken,
+  revokeDeviceToken,
+  updateNotificationPreferences,
+} from './notificationService.ts';
+import { buildOpenApiSpec } from './openapi.ts';
+import {
+  createConnection,
+  createGift,
+  deleteConnection,
+  deleteGift,
+  getConnectionById,
+  getDashboardData,
+  getGiftById,
+  getOrCreateUser,
+  listCheckinsForConnection,
+  listConnections,
+  listGifts,
+  listOccasions,
+  listReceivedGifts,
+  logMeaningfulCheckin,
+  markGiftOpened,
+  sendGiftToRecipient,
+  snoozeReminder,
+  updateConnection,
+  updateGift,
+  updateGiftStatus,
+  updateUserProfile,
+} from './queries.ts';
+import { getSchedulerStatus, JOB_NAMES, triggerJobNow, type JobName } from './scheduler.ts';
+import {
+  blockUser,
+  getRelationshipPreferences,
+  listBlockedUsers,
+  listConnectionRequests,
+  removeMutualConnection,
+  respondToConnectionRequest,
+  searchRegisteredUsers,
+  sendConnectionRequest,
+  unblockUser,
+  updateRelationshipPreferences,
+} from './socialService.ts';
+
+const apiRouter = Router();
+
+const authRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many authentication attempts. Please try again in 15 minutes.' },
+});
+
+const resetRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many password reset requests. Please try again shortly.' },
+});
+
+function setSessionCookies(
+  res: Response,
+  session: { token: string; refreshToken?: string },
+  isHttps: boolean,
+) {
+  const secure = isProdEnv || isHttps;
+  const baseOpts = {
+    httpOnly: true,
+    secure,
+    sameSite: secure ? ('none' as const) : ('lax' as const),
+    partitioned: secure ? true : undefined,
+    path: '/',
+  };
+  res.cookie(SESSION_COOKIE_NAME, session.token, {
+    ...baseOpts,
+    maxAge: SESSION_TTL_MS,
+  });
+  if (session.refreshToken) {
+    res.cookie(REFRESH_COOKIE_NAME, session.refreshToken, {
+      ...baseOpts,
+      maxAge: REFRESH_TTL_MS,
+    });
+  }
+}
+
+function clearSessionCookies(res: Response, isHttps: boolean) {
+  const secure = isProdEnv || isHttps;
+  const baseOpts = {
+    httpOnly: true,
+    secure,
+    sameSite: secure ? ('none' as const) : ('lax' as const),
+    partitioned: secure ? true : undefined,
+    path: '/',
+  };
+  res.clearCookie(SESSION_COOKIE_NAME, baseOpts);
+  res.clearCookie(REFRESH_COOKIE_NAME, baseOpts);
+}
+
+function handleError(res: Response, error: unknown) {
+  if (error instanceof DatabaseUnavailableError) {
+    res.status(503).json({ error: error.message });
+    return;
+  }
+  console.error('API route error:', error);
+  const message = error instanceof Error ? error.message : 'Something went wrong.';
+  res.status(500).json({ error: message });
+}
+
+function parsePositiveId(raw: string): number | null {
+  const id = Number(raw);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+// ---------- Public Health & OpenAPI ----------
+
+apiRouter.get('/health', (_req, res) => {
+  const dbReady = isDbConfigured;
+  const statusCode = isProdEnv && !dbReady ? 503 : 200;
+  res.status(statusCode).json({
+    status: statusCode === 200 ? 'ok' : 'degraded',
+    service: 'navpal-api',
+    timestamp: new Date().toISOString(),
+    database: {
+      configured: dbReady,
+      mode: dbReady ? 'postgresql' : isProdEnv ? 'missing_required_config' : 'dev_memory_fallback',
+    },
+    push: {
+      fcmConfigured: isFcmConfigured(),
+    },
+    scheduler: getSchedulerStatus(),
+  });
+});
+
+apiRouter.get('/openapi.json', (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.json(buildOpenApiSpec());
+});
+
+// ---------- Auth Endpoints ----------
+
+const registerSchema = z.object({
+  name: z.string().trim().min(1, 'Name is required').max(60),
+  password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+  email: z
+    .string()
+    .trim()
+    .email('Please enter a valid email address')
+    .max(160)
+    .optional()
+    .or(z.literal('')),
+  location: z.string().trim().max(80).optional().default(''),
+  gender: z.string().trim().max(32).optional().default(''),
+  age: z
+    .union([
+      z.coerce.number().int().min(1, 'Enter a valid age').max(120, 'Enter a valid age'),
+      z.literal(''),
+      z.null(),
+    ])
+    .optional()
+    .transform((v) => (typeof v === 'number' ? v : null)),
+  birthday: z
+    .string()
+    .trim()
+    .regex(/^$|^\d{4}-\d{2}-\d{2}$/, 'Birthday must be a valid date')
+    .optional()
+    .transform((v) => (v ? v : null)),
+  bioNote: z.string().trim().max(240).optional().default(''),
+});
+
+const loginSchema = z.object({
+  name: z.string().trim().min(1, 'Name or email is required').max(160),
+  password: z.string().min(1, 'Password is required').max(128),
+});
+
+apiRouter.post('/auth/register', authRateLimiter, async (req, res) => {
+  try {
+    const parsed = registerSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid registration details' });
+      return;
+    }
+
+    const meta = extractRequestMeta(req);
+    const result = await registerAccount(
+      {
+        name: parsed.data.name,
+        email: parsed.data.email || undefined,
+        password: parsed.data.password,
+        location: parsed.data.location,
+        gender: parsed.data.gender,
+        age: parsed.data.age,
+        birthday: parsed.data.birthday,
+        bioNote: parsed.data.bioNote,
+      },
+      meta,
+    );
+
+    if ('error' in result) {
+      res.status(409).json({ error: result.error });
+      return;
+    }
+
+    const profile = await getOrCreateUser({
+      uid: result.credential.uid,
+      email: result.credential.email,
+      displayName: result.credential.displayName,
+      location: result.credential.location,
+      gender: result.credential.gender,
+      age: result.credential.age,
+      birthday: result.credential.birthday,
+      bioNote: result.credential.bioNote,
+    });
+
+    await logAuditEvent({
+      actorUserId: profile.id,
+      action: 'auth.register',
+      entityType: 'user',
+      entityId: profile.id,
+      ...meta,
+    });
+
+    setSessionCookies(res, result.session, req.secure || req.headers['x-forwarded-proto'] === 'https');
+    res.status(201).json({
+      token: result.session.token,
+      profile,
+    });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/auth/login', authRateLimiter, async (req, res) => {
+  try {
+    const parsed = loginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid sign-in details' });
+      return;
+    }
+
+    const meta = extractRequestMeta(req);
+    const result = await authenticateAccount(
+      {
+        name: parsed.data.name,
+        password: parsed.data.password,
+      },
+      meta,
+    );
+
+    if ('error' in result) {
+      res.status(401).json({ error: result.error });
+      return;
+    }
+
+    const profile = await getOrCreateUser({
+      uid: result.credential.uid,
+      email: result.credential.email,
+      displayName: result.credential.displayName,
+      location: result.credential.location,
+      gender: result.credential.gender,
+      age: result.credential.age,
+      birthday: result.credential.birthday,
+      bioNote: result.credential.bioNote,
+    });
+
+    await logAuditEvent({
+      actorUserId: profile.id,
+      action: 'auth.login',
+      entityType: 'user',
+      entityId: profile.id,
+      ...meta,
+    });
+
+    setSessionCookies(res, result.session, req.secure || req.headers['x-forwarded-proto'] === 'https');
+    res.json({
+      token: result.session.token,
+      profile,
+    });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/auth/refresh', authRateLimiter, async (req, res) => {
+  try {
+    const cookies = (req as { cookies?: Record<string, string | undefined> }).cookies;
+    const rawRefresh =
+      (typeof req.body?.refreshToken === 'string' && req.body.refreshToken.trim()) ||
+      cookies?.[REFRESH_COOKIE_NAME] ||
+      '';
+
+    if (!rawRefresh) {
+      res.status(401).json({ error: 'Missing refresh token' });
+      return;
+    }
+
+    const meta = extractRequestMeta(req);
+    const rotated = await refreshSessionToken(rawRefresh, meta);
+    if (!rotated) {
+      clearSessionCookies(res, req.secure || req.headers['x-forwarded-proto'] === 'https');
+      res.status(401).json({ error: 'Invalid or expired refresh token' });
+      return;
+    }
+
+    setSessionCookies(res, rotated, req.secure || req.headers['x-forwarded-proto'] === 'https');
+    res.json({
+      token: rotated.token,
+      expiresAt: rotated.expiresAt,
+    });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/auth/logout', async (req, res) => {
+  try {
+    const { token } = extractRawSessionToken(req);
+    const meta = extractRequestMeta(req);
+    if (token) {
+      await revokeSessionByToken(token, meta);
+    }
+    clearSessionCookies(res, req.secure || req.headers['x-forwarded-proto'] === 'https');
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/auth/password-reset/request', resetRateLimiter, async (req, res) => {
+  try {
+    const parsed = z
+      .object({ identifier: z.string().trim().min(1).max(160) })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Please provide your account name or email.' });
+      return;
+    }
+
+    const result = await requestPasswordReset(parsed.data.identifier);
+    if (result.issued) {
+      await logAuditEvent({
+        actorUserId: result.userId ?? null,
+        action: 'auth.password_reset_requested',
+        entityType: 'user',
+        entityId: result.userId ?? null,
+        ...extractRequestMeta(req),
+      });
+    }
+
+    // Never expose whether the account exists; never leak reset tokens in production responses.
+    res.json({
+      ok: true,
+      message: 'If an account matches that identifier, password reset instructions have been prepared.',
+    });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/auth/password-reset/confirm', resetRateLimiter, async (req, res) => {
+  try {
+    const parsed = z
+      .object({
+        token: z.string().trim().min(16).max(200),
+        newPassword: z.string().min(6, 'Password must be at least 6 characters').max(128),
+      })
+      .safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid reset request' });
+      return;
+    }
+
+    const result = await confirmPasswordReset(parsed.data);
+    if ('error' in result) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+
+    await logAuditEvent({
+      actorUserId: result.userId,
+      action: 'auth.password_reset_confirmed',
+      entityType: 'user',
+      entityId: result.userId,
+      ...extractRequestMeta(req),
+    });
+
+    res.json({ ok: true, message: 'Password updated. Please sign in with your new password.' });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// ---------- Public Festival Detection Endpoints ----------
+
+const VALID_REGIONS = new Set<FestivalRegion>(['all', 'north', 'east', 'west', 'south']);
+
+apiRouter.get('/festivals', async (req, res) => {
+  try {
+    const rawRegion = typeof req.query.region === 'string' ? req.query.region : 'all';
+    const region: FestivalRegion = VALID_REGIONS.has(rawRegion as FestivalRegion)
+      ? (rawRegion as FestivalRegion)
+      : 'all';
+    const state = await getFestivalState({ region });
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json(state);
+  } catch (error) {
+    console.error('Festival state error:', error);
+    res.status(500).json({ error: 'Unable to load festival calendar right now.' });
+  }
+});
+
+apiRouter.post('/festivals/refresh', async (req, res) => {
+  try {
+    const rawRegion = typeof req.body?.region === 'string' ? req.body.region : 'all';
+    const region: FestivalRegion = VALID_REGIONS.has(rawRegion as FestivalRegion)
+      ? (rawRegion as FestivalRegion)
+      : 'all';
+    const state = await getFestivalState({ region, forceRefresh: true });
+    res.json(state);
+  } catch (error) {
+    console.error('Festival refresh error:', error);
+    res.status(500).json({ error: 'Unable to refresh festival calendar right now.' });
+  }
+});
+
+// ---------- Protected Routes ----------
+
+apiRouter.use(requireAuth);
+
+async function resolveUser(req: AuthRequest) {
+  const uid = req.user!.uid;
+  const email = req.user!.email ?? '';
+  const displayName = typeof req.user!.name === 'string' ? req.user!.name : undefined;
+  return await getOrCreateUser({ uid, email, displayName });
+}
+
+// Session & Login History Management
+apiRouter.get('/auth/sessions', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const sessions = await listActiveSessionsForUser(user.id, req.session?.sessionId);
+    res.json({ sessions });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.delete('/auth/sessions/:id', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid session ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const revoked = await revokeSessionByIdForUser(user.id, id);
+    if (!revoked) {
+      res.status(404).json({ error: 'Session not found' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/auth/login-history', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const limit = Number(req.query.limit) || 25;
+    const history = await getLoginHistoryForUser(user.id, limit);
+    res.json({ history });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Profile & Dashboard
+const profilePatchSchema = z.object({
+  displayName: z.string().trim().min(1).max(60).optional(),
+  bioNote: z.string().trim().max(240).optional(),
+  avatarHue: z.string().trim().min(1).max(32).optional(),
+  preferredTheme: z.enum(['macchiato', 'latte']).optional(),
+  location: z.string().trim().max(80).optional(),
+  gender: z.string().trim().max(32).optional(),
+  age: z.union([z.coerce.number().int().min(1).max(120), z.null()]).optional(),
+  birthday: z
+    .string()
+    .trim()
+    .regex(/^$|^\d{4}-\d{2}-\d{2}$/, 'Birthday must be a valid date')
+    .nullable()
+    .optional()
+    .transform((v) => (v ? v : null)),
+  email: z.string().trim().email().max(160).optional(),
+  profileImageUrl: z.string().trim().url().max(500).nullable().optional(),
+  birthdayVisibility: z.enum(['private', 'connections', 'public']).optional(),
+  preferredRegion: z.enum(['all', 'north', 'east', 'west', 'south']).optional(),
+  timezone: z.string().trim().min(2).max(64).optional(),
+});
+
+apiRouter.get('/profile', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    res.json({ profile: user });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.patch('/profile', async (req: AuthRequest, res) => {
+  try {
+    const parsed = profilePatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid profile data' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const updated = await updateUserProfile(user.id, parsed.data);
+    res.json({ profile: updated });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/occasions', async (_req: AuthRequest, res) => {
+  try {
+    const items = await listOccasions();
+    res.json({ occasions: items });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/dashboard', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const data = await getDashboardData(user.id);
+    res.json(data);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Connections (Manual Contacts + Mutual Registered Users)
+const connectionSchema = z.object({
+  name: z.string().trim().min(1, 'Name is required').max(60),
+  relationship: z.string().trim().min(1).max(32).default('Friend'),
+  avatarColor: z.string().trim().min(1).max(32).default('peach'),
+  specialDate: z.string().trim().max(12).nullable().optional(),
+  specialLabel: z.string().trim().max(40).nullable().optional(),
+  checkinCadenceDays: z.coerce.number().int().min(1).max(90).default(7),
+  notes: z.string().trim().max(500).default(''),
+});
+
+apiRouter.get('/connections', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const items = await listConnections(user.id);
+    res.json({ connections: items });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/connections', async (req: AuthRequest, res) => {
+  try {
+    const parsed = connectionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid connection data' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const created = await createConnection(user.id, {
+      ...parsed.data,
+      specialDate: parsed.data.specialDate || null,
+      specialLabel: parsed.data.specialLabel || null,
+    });
+    res.status(201).json({ connection: created });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.patch('/connections/:id', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid connection ID' });
+      return;
+    }
+    const parsed = connectionSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid connection data' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const updated = await updateConnection(user.id, id, parsed.data);
+    if (!updated) {
+      res.status(404).json({ error: 'Connection not found' });
+      return;
+    }
+    res.json({ connection: updated });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.delete('/connections/:id', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid connection ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const deleted = await deleteConnection(user.id, id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Connection not found' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/connections/:id/history', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid connection ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const conn = await getConnectionById(user.id, id);
+    if (!conn) {
+      res.status(404).json({ error: 'Connection not found' });
+      return;
+    }
+    const history = await listCheckinsForConnection(user.id, id);
+    res.json({ checkins: history });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Social User-to-User Connections
+apiRouter.get('/users/search', async (req: AuthRequest, res) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const user = await resolveUser(req);
+    const users = await searchRegisteredUsers(user.id, q);
+    res.json({ users });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/social/requests', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const data = await listConnectionRequests(user.id);
+    res.json(data);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/social/requests', async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        recipientUserId: z.coerce.number().int().positive(),
+        message: z.string().trim().max(240).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid request payload' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await sendConnectionRequest(user.id, parsed.data);
+    if ('error' in result) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ request: result.request });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/social/requests/:id/:action', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    const action = req.params.action;
+    if (!id || (action !== 'accept' && action !== 'reject' && action !== 'cancel')) {
+      res.status(400).json({ error: 'Invalid request ID or action' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await respondToConnectionRequest(user.id, id, action);
+    if ('error' in result) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await logAuditEvent({
+      actorUserId: user.id,
+      action: `social.request_${action}`,
+      entityType: 'connection_request',
+      entityId: id,
+      ...extractRequestMeta(req),
+    });
+    res.json({ request: result.request });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.delete('/social/connections/:connectedUserId', async (req: AuthRequest, res) => {
+  try {
+    const connectedUserId = parsePositiveId(String(req.params.connectedUserId));
+    if (!connectedUserId) {
+      res.status(400).json({ error: 'Invalid user ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const removed = await removeMutualConnection(user.id, connectedUserId);
+    if (!removed) {
+      res.status(404).json({ error: 'Mutual connection not found' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/social/blocks', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const blocks = await listBlockedUsers(user.id);
+    res.json({ blocks });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/social/blocks', async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        userId: z.coerce.number().int().positive(),
+        reason: z.string().trim().max(200).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid block request' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await blockUser(user.id, parsed.data.userId, parsed.data.reason);
+    if ('error' in result) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await logAuditEvent({
+      actorUserId: user.id,
+      action: 'social.block_user',
+      entityType: 'user',
+      entityId: parsed.data.userId,
+      ...extractRequestMeta(req),
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.delete('/social/blocks/:userId', async (req: AuthRequest, res) => {
+  try {
+    const blockedUserId = parsePositiveId(String(req.params.userId));
+    if (!blockedUserId) {
+      res.status(400).json({ error: 'Invalid user ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const ok = await unblockUser(user.id, blockedUserId);
+    if (!ok) {
+      res.status(404).json({ error: 'Block entry not found' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/social/preferences', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const preferences = await getRelationshipPreferences(user.id);
+    res.json({ preferences });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.patch('/social/preferences', async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        allowSearchByEmail: z.boolean().optional(),
+        allowSearchByName: z.boolean().optional(),
+        defaultCheckinCadenceDays: z.coerce.number().int().min(1).max(90).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid relationship preferences' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const preferences = await updateRelationshipPreferences(user.id, parsed.data);
+    res.json({ preferences });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Important Dates CRUD
+const importantDateSchema = z.object({
+  connectionId: z.coerce.number().int().positive().nullable().optional(),
+  title: z.string().trim().min(1).max(80),
+  eventType: z.enum(['birthday', 'anniversary', 'wedding', 'milestone', 'custom']).default('custom'),
+  eventDate: z
+    .string()
+    .trim()
+    .regex(/^(\d{4}-\d{2}-\d{2}|\d{2}-\d{2})$/, 'Date must be YYYY-MM-DD or MM-DD'),
+  isRecurring: z.boolean().default(true),
+  reminderDays: z.array(z.number().int().min(0).max(365)).max(12).optional(),
+  notes: z.string().trim().max(400).optional(),
+  isEnabled: z.boolean().optional(),
+});
+
+apiRouter.get('/important-dates', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const items = await listImportantDates(user.id);
+    res.json({ importantDates: items });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/important-dates', async (req: AuthRequest, res) => {
+  try {
+    const parsed = importantDateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid important date' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await createImportantDate(user.id, parsed.data);
+    if ('error' in result) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ importantDate: result.importantDate });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.patch('/important-dates/:id', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid date ID' });
+      return;
+    }
+    const parsed = importantDateSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid important date' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await updateImportantDate(user.id, id, parsed.data);
+    if ('error' in result) {
+      res.status(result.error === 'Important date not found.' ? 404 : 400).json({ error: result.error });
+      return;
+    }
+    res.json({ importantDate: result.importantDate });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.delete('/important-dates/:id', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid date ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const deleted = await deleteImportantDate(user.id, id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Important date not found' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Check-ins & Snooze
+const ALLOWED_FILE_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.pdf',
+  '.txt',
+  '.md',
+  '.csv',
+  '.mp3',
+  '.wav',
+  '.m4a',
+  '.zip',
+  '.doc',
+  '.docx',
+  '.ppt',
+  '.pptx',
+]);
+
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+function sanitizeFileName(raw: string): string {
+  const base = raw.split(/[\\/]/).pop() ?? '';
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 100);
+}
+
+function getFileExtension(name: string): string {
+  const idx = name.lastIndexOf('.');
+  if (idx <= 0) return '';
+  return name.slice(idx).toLowerCase();
+}
+
+const attachmentSchema = z.object({
+  fileName: z.string().trim().min(1, 'File name is required').max(160),
+  fileSize: z.number().int().min(1, 'File cannot be empty').max(MAX_ATTACHMENT_BYTES, 'File must be 10 MB or smaller'),
+  mimeType: z.string().trim().max(120).optional().default('application/octet-stream'),
+});
+
+const checkinSchema = z.object({
+  connectionId: z.coerce.number().int().positive(),
+  activityType: z.enum(['message', 'call', 'visit', 'occasion', 'gift', 'file']),
+  note: z.string().trim().max(400).default(''),
+  attachment: attachmentSchema.optional(),
+});
+
+apiRouter.post('/checkins', async (req: AuthRequest, res) => {
+  try {
+    const parsed = checkinSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid check-in data' });
+      return;
+    }
+
+    let safeAttachment: { fileName: string; fileSize: number; mimeType: string } | undefined;
+    if (parsed.data.activityType === 'file') {
+      if (!parsed.data.attachment) {
+        res.status(400).json({ error: 'Please choose a file to send.' });
+        return;
+      }
+      const cleanName = sanitizeFileName(parsed.data.attachment.fileName);
+      const ext = getFileExtension(cleanName);
+      if (!cleanName || !ext || !ALLOWED_FILE_EXTENSIONS.has(ext)) {
+        res.status(400).json({
+          error: 'Unsupported file type. Allowed: images, PDF, TXT, MD, CSV, audio, Office docs, or ZIP.',
+        });
+        return;
+      }
+      safeAttachment = {
+        fileName: cleanName,
+        fileSize: parsed.data.attachment.fileSize,
+        mimeType: parsed.data.attachment.mimeType,
+      };
+    }
+
+    const user = await resolveUser(req);
+    const result = await logMeaningfulCheckin({
+      userId: user.id,
+      connectionId: parsed.data.connectionId,
+      activityType: parsed.data.activityType,
+      note: parsed.data.note,
+      attachment: safeAttachment,
+    });
+    if (!result) {
+      res.status(404).json({ error: 'Connection not found' });
+      return;
+    }
+    res.status(201).json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/reminders/:connectionId/snooze', async (req: AuthRequest, res) => {
+  try {
+    const connectionId = parsePositiveId(String(req.params.connectionId));
+    if (!connectionId) {
+      res.status(400).json({ error: 'Invalid connection ID' });
+      return;
+    }
+    const days = Math.min(14, Math.max(1, Number(req.body?.days) || 3));
+    const user = await resolveUser(req);
+    const updated = await snoozeReminder(user.id, connectionId, days);
+    if (!updated) {
+      res.status(404).json({ error: 'Connection not found' });
+      return;
+    }
+    res.json({ ok: true, snoozedUntil: updated.reminderSnoozedUntil });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Gifts & Delivery
+const sceneObjectSchema = z.object({
+  instanceId: z.string().min(1).max(80),
+  modelType: z.enum(ALL_MODEL_TYPES),
+  position: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
+  rotation: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
+  scale: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  secondaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  shapeStyle: z.enum(['classic', 'rounded', 'tall', 'wide', 'faceted']).optional(),
+});
+
+const boundsSchema = z.object({
+  width: z.number().positive(),
+  height: z.number().positive(),
+  depth: z.number().positive(),
+  centerX: z.number().finite(),
+  centerY: z.number().finite(),
+  centerZ: z.number().finite(),
+  padding: z.number().nonnegative(),
+  baseShape: z.enum(['round', 'rectangle', 'square', 'triangle', 'hexagon']).optional(),
+  baseSize: z.number().min(0.6).max(1.8).optional(),
+  baseColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  baseTopColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  snowSeed: z.number().int().min(0).max(999999).optional(),
+  snowDepth: z.number().min(0).max(1.6).optional(),
+  direction: z.enum(['sent', 'received']).optional(),
+  senderName: z.string().trim().max(60).optional(),
+  season: z.enum(['Holidays', 'Winter', 'Spring', 'Summer', 'Autumn', 'Year-Round']).optional(),
+  year: z.number().int().min(2000).max(2100).optional(),
+});
+
+const assetMetaSchema = z.object({
+  storageProvider: z.string().max(40).optional(),
+  bucket: z.string().max(100).optional(),
+  objectKey: z.string().max(240).optional(),
+  fileName: z.string().max(120).optional(),
+  mimeType: z.string().max(100).optional(),
+  fileSize: z.number().int().nonnegative().optional(),
+});
+
+const giftCreateSchema = z.object({
+  connectionId: z.coerce.number().int().positive().nullable().optional(),
+  occasionId: z.coerce.number().int().positive().nullable().optional(),
+  title: z.string().trim().min(1, 'Gift title is required').max(80),
+  message: z.string().trim().max(500).default(''),
+  wrappingColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#c6a0f6'),
+  ribbonColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#f5a97f'),
+  paddingLevel: z.enum(['snug', 'cozy', 'generous']).default('cozy'),
+  sceneJson: z.array(sceneObjectSchema).max(60),
+  boundsJson: boundsSchema.nullable().optional(),
+  assetMetaJson: z.array(assetMetaSchema).max(20).nullable().optional(),
+  visibility: z.enum(['private', 'recipient', 'shared']).optional(),
+  status: z
+    .enum(['draft', 'wrapped', 'sent', 'delivered', 'opened', 'archived', 'unwrapped_preview'])
+    .default('wrapped'),
+});
+
+apiRouter.get('/gifts', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const items = await listGifts(user.id);
+    res.json({ gifts: items });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Keep /gifts/received BEFORE /gifts/:id
+apiRouter.get('/gifts/received', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const items = await listReceivedGifts(user.id);
+    res.json({ gifts: items });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/gifts/:id', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid gift ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const gift = await getGiftById(user.id, id);
+    if (!gift) {
+      res.status(404).json({ error: 'Gift not found' });
+      return;
+    }
+    res.json({ gift });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/gifts', async (req: AuthRequest, res) => {
+  try {
+    const parsed = giftCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid gift payload' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await createGift(user.id, {
+      connectionId: parsed.data.connectionId ?? null,
+      occasionId: parsed.data.occasionId ?? null,
+      title: parsed.data.title,
+      message: parsed.data.message,
+      wrappingColor: parsed.data.wrappingColor,
+      ribbonColor: parsed.data.ribbonColor,
+      paddingLevel: parsed.data.paddingLevel,
+      sceneJson: parsed.data.sceneJson,
+      boundsJson: parsed.data.boundsJson ?? null,
+      assetMetaJson: parsed.data.assetMetaJson ?? null,
+      visibility: parsed.data.visibility,
+      status: parsed.data.status,
+    });
+    if ('error' in result) {
+      res.status(404).json({ error: result.error });
+      return;
+    }
+    res.status(201).json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.put('/gifts/:id', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid gift ID' });
+      return;
+    }
+    const parsed = giftCreateSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid gift payload' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const updated = await updateGift(user.id, id, parsed.data);
+    if (!updated) {
+      res.status(404).json({ error: 'Gift not found' });
+      return;
+    }
+    res.json({ gift: updated });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/gifts/:id/send', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid gift ID' });
+      return;
+    }
+    const parsed = z
+      .object({
+        recipientUserId: z.coerce.number().int().positive().nullable().optional(),
+        connectionId: z.coerce.number().int().positive().nullable().optional(),
+      })
+      .safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid recipient selection' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await sendGiftToRecipient(user.id, id, parsed.data);
+    if ('error' in result) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    await logAuditEvent({
+      actorUserId: user.id,
+      action: 'gift.send',
+      entityType: 'gift',
+      entityId: id,
+      metadata: {
+        recipientUserId: parsed.data.recipientUserId ?? null,
+        connectionId: parsed.data.connectionId ?? null,
+      },
+      ...extractRequestMeta(req),
+    });
+    res.json({ gift: result.gift });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/gifts/:id/open', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid gift ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await markGiftOpened(user.id, id);
+    if ('error' in result) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ gift: result.gift });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.patch('/gifts/:id/status', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid gift ID' });
+      return;
+    }
+    const parsed = z
+      .object({
+        status: z.enum(['draft', 'wrapped', 'sent', 'delivered', 'opened', 'archived']),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid gift status' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const updated = await updateGiftStatus(user.id, id, parsed.data.status);
+    if (!updated) {
+      res.status(404).json({ error: 'Gift not found' });
+      return;
+    }
+    res.json({ gift: updated });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.delete('/gifts/:id', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid gift ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const deleted = await deleteGift(user.id, id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Gift not found' });
+      return;
+    }
+    await logAuditEvent({
+      actorUserId: user.id,
+      action: 'gift.delete',
+      entityType: 'gift',
+      entityId: id,
+      ...extractRequestMeta(req),
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Notifications & Device Tokens (FCM)
+apiRouter.get('/notifications', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const unreadOnly = req.query.unreadOnly === 'true';
+    const limit = Number(req.query.limit) || 30;
+    const data = await listNotificationsForUser(user.id, { unreadOnly, limit });
+    res.json(data);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.patch('/notifications/:id/read', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid notification ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const updated = await markNotificationRead(user.id, id);
+    if (!updated) {
+      res.status(404).json({ error: 'Notification not found' });
+      return;
+    }
+    res.json({ notification: updated });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/notifications/read-all', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const updatedCount = await markAllNotificationsRead(user.id);
+    res.json({ ok: true, updatedCount });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/notifications/preferences', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const preferences = await getNotificationPreferences(user.id);
+    res.json({ preferences });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.patch('/notifications/preferences', async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        birthdayEnabled: z.boolean().optional(),
+        birthdayIntervalsJson: z.array(z.number().int().min(0).max(30)).max(10).optional(),
+        festivalEnabled: z.boolean().optional(),
+        festivalIntervalsJson: z.array(z.number().int().min(0).max(30)).max(10).optional(),
+        giftEnabled: z.boolean().optional(),
+        connectionEnabled: z.boolean().optional(),
+        importantDateEnabled: z.boolean().optional(),
+        checkinEnabled: z.boolean().optional(),
+        pushEnabled: z.boolean().optional(),
+        inAppEnabled: z.boolean().optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid notification preferences' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const preferences = await updateNotificationPreferences(user.id, parsed.data);
+    res.json({ preferences });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/device-tokens', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    const tokens = await listDeviceTokensForUser(user.id);
+    res.json({ tokens, fcmConfigured: isFcmConfigured() });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.post('/device-tokens', async (req: AuthRequest, res) => {
+  try {
+    const parsed = z
+      .object({
+        token: z.string().trim().min(20, 'Invalid FCM device token').max(512),
+        platform: z.enum(['web', 'android', 'ios']).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid device token' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const meta = extractRequestMeta(req);
+    const saved = await registerDeviceToken(user.id, {
+      token: parsed.data.token,
+      platform: parsed.data.platform,
+      userAgent: meta.userAgent,
+    });
+    res.status(201).json({ deviceToken: saved, fcmConfigured: isFcmConfigured() });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.delete('/device-tokens', async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ token: z.string().trim().min(1).max(512) }).safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Device token is required' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const revoked = await revokeDeviceToken(user.id, parsed.data.token);
+    res.json({ ok: revoked });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+// Scheduler Status & Safe Manual Triggers
+const VALID_JOBS = new Set<string>(Object.values(JOB_NAMES));
+
+apiRouter.get('/jobs/status', (_req: AuthRequest, res) => {
+  res.json({ scheduler: getSchedulerStatus() });
+});
+
+apiRouter.post('/jobs/trigger', async (req: AuthRequest, res) => {
+  try {
+    const parsed = z.object({ jobName: z.string().trim() }).safeParse(req.body);
+    if (!parsed.success || !VALID_JOBS.has(parsed.data.jobName)) {
+      res.status(400).json({
+        error: 'Invalid jobName',
+        allowedJobs: Array.from(VALID_JOBS),
+      });
+      return;
+    }
+    const user = await resolveUser(req);
+    const result = await triggerJobNow(parsed.data.jobName as JobName);
+    await logAuditEvent({
+      actorUserId: user.id,
+      action: 'jobs.trigger',
+      entityType: 'job',
+      entityId: parsed.data.jobName,
+      ...extractRequestMeta(req),
+    });
+    res.json(result);
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+export { apiRouter };

@@ -1,0 +1,1767 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Box,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  Copy,
+  Gift,
+  Hexagon,
+  Layers,
+  Lock,
+  Move,
+  Palette,
+  PackageOpen,
+  RectangleHorizontal,
+  Redo2,
+  RotateCcw,
+  RotateCw,
+  Save,
+  Scaling,
+  Search,
+  Shuffle,
+  Snowflake,
+  Sparkles,
+  Square,
+  Trash2,
+  Triangle,
+  Undo2,
+  Unlock,
+} from 'lucide-react';
+import { api } from '../../lib/api';
+import { useAuth } from '../../contexts/AuthContext';
+import { useFestival } from '../../contexts/FestivalContext';
+import { useTheme } from '../../contexts/ThemeContext';
+import { useToast } from '../../contexts/ToastContext';
+import type { FestivalThemeId } from '../../shared/festivals';
+import {
+  FESTIVAL_CATALOG_LABELS,
+  FESTIVAL_GIFT_CATALOG,
+} from '../../shared/festivalCatalog';
+import {
+  BASE_SHAPE_OPTIONS,
+  MODEL_CATALOG,
+  OBJECT_SHAPE_OPTIONS,
+  PADDING_VALUES,
+  type BaseShape,
+  type ConnectionItem,
+  type DioramaObjectData,
+  type GiftBoundsData,
+  type ModelCatalogItem,
+  type ModelCategory,
+  type ModelType,
+  type ObjectShapeStyle,
+  type OccasionItem,
+  type PaddingLevel,
+} from '../../shared/models';
+import {
+  ALL_OBJECT_SWATCHES,
+  MACCHIATO_SWATCHES,
+  OCCASION_STUDIO_PALETTES,
+  getOccasionPalette,
+} from '../../shared/palette';
+import { ColorSwatchPicker } from '../../components/ColorSwatchPicker';
+import {
+  DioramaCanvas,
+  type DioramaCanvasHandle,
+  type GizmoMode,
+} from './DioramaCanvas';
+import { STUDIO_PARTICLE_PRESETS, getStudioParticlePreset } from './particlePresets';
+import { playCozyChime } from './audioChime';
+import { ModelPreviewThumb } from './ModelPreviewThumb';
+
+type DockTab = 'objects' | 'base' | 'edit' | 'colors' | 'wrap';
+
+function createDefaultStarterScene(): DioramaObjectData[] {
+  return [
+    {
+      instanceId: 'starter-cake',
+      modelType: 'birthday_cake',
+      position: [0, 0, -0.25],
+      rotation: [0, 0.2, 0],
+      scale: [1.05, 1.05, 1.05],
+      color: '#f5bde6',
+      secondaryColor: '#eed49f',
+      shapeStyle: 'classic',
+    },
+    {
+      instanceId: 'starter-balloons',
+      modelType: 'balloon_bouquet',
+      position: [-1.4, 0, -0.8],
+      rotation: [0, 0.35, 0],
+      scale: [1, 1, 1],
+      color: '#7dc4e4',
+      secondaryColor: '#f5bde6',
+      shapeStyle: 'classic',
+    },
+    {
+      instanceId: 'starter-bear',
+      modelType: 'teddy_bear',
+      position: [1.35, 0, 0.15],
+      rotation: [0, -0.55, 0],
+      scale: [1, 1, 1],
+      color: '#f5a97f',
+      secondaryColor: '#ed8796',
+      shapeStyle: 'classic',
+    },
+    {
+      instanceId: 'starter-gift',
+      modelType: 'gift_box',
+      position: [-0.95, 0, 0.9],
+      rotation: [0, 0.45, 0],
+      scale: [0.85, 0.85, 0.85],
+      color: '#f5a97f',
+      secondaryColor: '#eed49f',
+      shapeStyle: 'classic',
+    },
+    {
+      instanceId: 'starter-flowers',
+      modelType: 'flower_bouquet',
+      position: [0.65, 0, 1.1],
+      rotation: [0, -0.35, 0],
+      scale: [0.95, 0.95, 0.95],
+      color: '#ed8796',
+      secondaryColor: '#f4dbd6',
+      shapeStyle: 'classic',
+    },
+  ];
+}
+
+function makeInstanceId() {
+  return `obj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function BaseShapeIcon({ shape }: { shape: BaseShape }) {
+  switch (shape) {
+    case 'round':
+      return <Circle className="h-4 w-4" />;
+    case 'rectangle':
+      return <RectangleHorizontal className="h-4 w-4" />;
+    case 'square':
+      return <Square className="h-4 w-4" />;
+    case 'triangle':
+      return <Triangle className="h-4 w-4" />;
+    case 'hexagon':
+      return <Hexagon className="h-4 w-4" />;
+  }
+}
+
+export function GiftStudioView() {
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { refreshProfile } = useAuth();
+  const { activeThemeId } = useFestival();
+  const { theme } = useTheme();
+  const { showToast } = useToast();
+
+  const giftIdParam = searchParams.get('giftId');
+  const recipientParam = searchParams.get('recipient');
+  const modeParam = searchParams.get('mode');
+  const isUnwrapViewer = modeParam === 'unwrap' && Boolean(giftIdParam);
+
+  const canvasRef = useRef<DioramaCanvasHandle | null>(null);
+
+  const [objects, setObjects] = useState<DioramaObjectData[]>(() =>
+    giftIdParam ? [] : createDefaultStarterScene(),
+  );
+  const [historyPast, setHistoryPast] = useState<DioramaObjectData[][]>([]);
+  const [historyFuture, setHistoryFuture] = useState<DioramaObjectData[][]>([]);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
+  const [snowEnabled, setSnowEnabled] = useState<boolean>(true);
+  const [particleOverride, setParticleOverride] = useState<FestivalThemeId | null>(null);
+  const [lockRatio, setLockRatio] = useState(false);
+  const [activeTab, setActiveTab] = useState<DockTab>('objects');
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<ModelCategory | 'all'>('all');
+  const [festivalFilter, setFestivalFilter] = useState<FestivalThemeId | 'all' | 'classic'>(() =>
+    activeThemeId !== 'default' ? activeThemeId : 'all',
+  );
+  const [objectSearch, setObjectSearch] = useState('');
+
+  const activeParticleTheme: FestivalThemeId =
+    particleOverride ?? (activeThemeId !== 'default' ? activeThemeId : 'christmas');
+  const activeParticlePreset = getStudioParticlePreset(activeParticleTheme);
+
+  // Customizable Diorama Base state (Round, Rectangle, Square, Triangle, Hexagon)
+  const [baseShape, setBaseShape] = useState<BaseShape>('round');
+  const [baseSize, setBaseSize] = useState<number>(1.0);
+  const [baseSideColor, setBaseSideColor] = useState<string>('#5c7a88');
+  const [baseTopColor, setBaseTopColor] = useState<string>('#eef5f7');
+  const [snowSeed, setSnowSeed] = useState<number>(() => Math.floor(Math.random() * 9000) + 100);
+  const [snowDepth, setSnowDepth] = useState<number>(0.85);
+  const [moodSlug, setMoodSlug] = useState<string>('custom');
+
+  const [connections, setConnections] = useState<ConnectionItem[]>([]);
+  const [occasions, setOccasions] = useState<OccasionItem[]>([]);
+  const [editingGiftId, setEditingGiftId] = useState<number | null>(
+    giftIdParam ? Number(giftIdParam) : null,
+  );
+
+  // Wrapping & metadata form
+  const [title, setTitle] = useState('Thoughtful Gift Diorama');
+  const [message, setMessage] = useState('');
+  const [recipientId, setRecipientId] = useState<string>(recipientParam ?? '');
+  const [occasionId, setOccasionId] = useState<string>('');
+  const [paddingLevel, setPaddingLevel] = useState<PaddingLevel>('cozy');
+  const [wrappingColor, setWrappingColor] = useState('#4c7282');
+  const [ribbonColor, setRibbonColor] = useState('#f5a97f');
+  const [isWrapped, setIsWrapped] = useState(false);
+  const [isAnimatingWrap, setIsAnimatingWrap] = useState(false);
+  const [computedBounds, setComputedBounds] = useState<GiftBoundsData | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
+  const [loadingGift, setLoadingGift] = useState(Boolean(giftIdParam));
+
+  const selectedObj = useMemo(
+    () => objects.find((o) => o.instanceId === selectedId) ?? null,
+    [objects, selectedId],
+  );
+
+  const commitSnapshot = useCallback((snapshot: DioramaObjectData[]) => {
+    setHistoryPast((prev) => [...prev.slice(-19), snapshot]);
+    setHistoryFuture([]);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const [connRes, occRes] = await Promise.all([
+          api.getConnections(),
+          api.getOccasions(),
+        ]);
+        if (!active) return;
+        setConnections(connRes.connections);
+        setOccasions(occRes.occasions);
+        const defaultOcc =
+          occRes.occasions.find((o) => o.slug === 'custom') ??
+          occRes.occasions.find((o) => o.slug === 'christmas') ??
+          occRes.occasions[0];
+        if (defaultOcc && !giftIdParam) {
+          setOccasionId(String(defaultOcc.id));
+          const p = getOccasionPalette(defaultOcc.slug);
+          setMoodSlug(p.slug);
+          setWrappingColor(p.wrappingColor);
+          setRibbonColor(p.ribbonColor);
+          setBaseTopColor(p.baseTopColor);
+          setBaseSideColor(p.baseSideColor);
+        }
+
+        if (giftIdParam) {
+          const { gift } = await api.getGift(Number(giftIdParam));
+          if (!active) return;
+          setEditingGiftId(gift.id);
+          setTitle(gift.title);
+          setMessage(gift.message);
+          setRecipientId(gift.connectionId ? String(gift.connectionId) : '');
+          setOccasionId(gift.occasionId ? String(gift.occasionId) : '');
+          const matchedOcc = occRes.occasions.find((o) => o.id === gift.occasionId);
+          if (matchedOcc) setMoodSlug(getOccasionPalette(matchedOcc.slug).slug);
+          setPaddingLevel(gift.paddingLevel);
+          setWrappingColor(gift.wrappingColor);
+          setRibbonColor(gift.ribbonColor);
+          setObjects(gift.sceneJson ?? []);
+          setComputedBounds(gift.boundsJson ?? null);
+          if (gift.boundsJson?.baseShape) setBaseShape(gift.boundsJson.baseShape);
+          if (gift.boundsJson?.baseSize) setBaseSize(gift.boundsJson.baseSize);
+          if (gift.boundsJson?.baseColor) setBaseSideColor(gift.boundsJson.baseColor);
+          if (gift.boundsJson?.baseTopColor) setBaseTopColor(gift.boundsJson.baseTopColor);
+          if (typeof gift.boundsJson?.snowSeed === 'number') setSnowSeed(gift.boundsJson.snowSeed);
+          if (typeof gift.boundsJson?.snowDepth === 'number') setSnowDepth(gift.boundsJson.snowDepth);
+          setIsWrapped(isUnwrapViewer || gift.status === 'wrapped');
+          if (isUnwrapViewer) setActiveTab('wrap');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to load studio data.', 'error');
+      } finally {
+        if (active) setLoadingGift(false);
+      }
+    };
+    init();
+    return () => {
+      active = false;
+    };
+  }, [giftIdParam, isUnwrapViewer, showToast]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (e.key === 'h' || e.key === 'H') {
+        setDockCollapsed((p) => !p);
+      } else if (!isUnwrapViewer && !isWrapped) {
+        if (e.key === 'g' || e.key === 'G') setGizmoMode('translate');
+        else if (e.key === 'r' || e.key === 'R') setGizmoMode('rotate');
+        else if (e.key === 's' || e.key === 'S') setGizmoMode('scale');
+        else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+          commitSnapshot(objects);
+          setObjects((prev) => prev.filter((o) => o.instanceId !== selectedId));
+          setSelectedId(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isUnwrapViewer, isWrapped, selectedId, objects, commitSnapshot]);
+
+  const handleAddObject = (modelOrItem: ModelType | ModelCatalogItem) => {
+    if (isWrapped) handleUnwrapPreview();
+    const meta =
+      typeof modelOrItem === 'string'
+        ? MODEL_CATALOG.find((m) => m.type === modelOrItem) ??
+          FESTIVAL_GIFT_CATALOG.find((m) => m.type === modelOrItem)
+        : modelOrItem;
+    if (!meta) return;
+
+    const ringAngle = (objects.length * 1.15) % (Math.PI * 2);
+    const radius = objects.length === 0 ? 0 : Math.min(2.6 * baseSize, 0.8 + (objects.length % 4) * 0.52);
+    const x = Number((Math.cos(ringAngle) * radius).toFixed(2));
+    const z = Number((Math.sin(ringAngle) * radius).toFixed(2));
+
+    const item: DioramaObjectData = {
+      instanceId: makeInstanceId(),
+      modelType: meta.type,
+      position: [x, 0, z],
+      rotation: [0, Number((-ringAngle).toFixed(2)), 0],
+      scale: [meta.defaultScale, meta.defaultScale, meta.defaultScale],
+      color: meta.defaultColor,
+      secondaryColor: meta.defaultSecondaryColor ?? '#f5a97f',
+      shapeStyle: 'classic',
+    };
+
+    commitSnapshot(objects);
+    setObjects((prev) => [...prev, item]);
+    setSelectedId(item.instanceId);
+    playCozyChime('place');
+  };
+
+  const handleObjectTransform = useCallback(
+    (
+      id: string,
+      patch: Partial<Pick<DioramaObjectData, 'position' | 'rotation' | 'scale'>>,
+    ) => {
+      setObjects((prev) =>
+        prev.map((item) => (item.instanceId === id ? { ...item, ...patch } : item)),
+      );
+    },
+    [],
+  );
+
+  const handleColorChange = (role: 'primary' | 'secondary', hex: string) => {
+    if (!selectedId) return;
+    commitSnapshot(objects);
+    setObjects((prev) =>
+      prev.map((item) =>
+        item.instanceId === selectedId
+          ? role === 'primary'
+            ? { ...item, color: hex }
+            : { ...item, secondaryColor: hex }
+          : item,
+      ),
+    );
+  };
+
+  const handleRandomizeColors = () => {
+    if (!selectedObj) return;
+    commitSnapshot(objects);
+    const p = MACCHIATO_SWATCHES[Math.floor(Math.random() * MACCHIATO_SWATCHES.length)].hex;
+    let s = MACCHIATO_SWATCHES[Math.floor(Math.random() * MACCHIATO_SWATCHES.length)].hex;
+    if (s === p) s = MACCHIATO_SWATCHES[(MACCHIATO_SWATCHES.findIndex((x) => x.hex === p) + 4) % MACCHIATO_SWATCHES.length].hex;
+    setObjects((prev) =>
+      prev.map((item) =>
+        item.instanceId === selectedObj.instanceId
+          ? { ...item, color: p, secondaryColor: s }
+          : item,
+      ),
+    );
+  };
+
+  const handleShapeStyleChange = (nextStyle: ObjectShapeStyle) => {
+    if (!selectedObj) return;
+    commitSnapshot(objects);
+    setObjects((prev) =>
+      prev.map((item) =>
+        item.instanceId === selectedObj.instanceId ? { ...item, shapeStyle: nextStyle } : item,
+      ),
+    );
+  };
+
+  const handleScaleAxis = (axis: 'all' | 'x' | 'y' | 'z', val: number) => {
+    if (!selectedObj) return;
+    const [cx, cy, cz] = selectedObj.scale;
+    const nextScale: [number, number, number] =
+      axis === 'all' || lockRatio
+        ? [val, val, val]
+        : axis === 'x'
+          ? [val, cy, cz]
+          : axis === 'y'
+            ? [cx, val, cz]
+            : [cx, cy, val];
+    handleObjectTransform(selectedObj.instanceId, { scale: nextScale });
+  };
+
+  const handleDuplicateSelected = () => {
+    if (!selectedObj) return;
+    commitSnapshot(objects);
+    const copy: DioramaObjectData = {
+      ...selectedObj,
+      instanceId: makeInstanceId(),
+      position: [
+        Math.min(3.2 * baseSize, Number((selectedObj.position[0] + 0.75).toFixed(2))),
+        0,
+        Math.min(2.8 * baseSize, Number((selectedObj.position[2] + 0.55).toFixed(2))),
+      ],
+    };
+    setObjects((prev) => [...prev, copy]);
+    setSelectedId(copy.instanceId);
+  };
+
+  const handleReplaceSelected = (nextType: ModelType) => {
+    if (!selectedObj) return;
+    const meta =
+      MODEL_CATALOG.find((m) => m.type === nextType) ??
+      FESTIVAL_GIFT_CATALOG.find((m) => m.type === nextType);
+    if (!meta) return;
+    commitSnapshot(objects);
+    setObjects((prev) =>
+      prev.map((item) =>
+        item.instanceId === selectedObj.instanceId
+          ? {
+              ...item,
+              modelType: nextType,
+              color: meta.defaultColor,
+              secondaryColor: meta.defaultSecondaryColor ?? '#f5a97f',
+            }
+          : item,
+      ),
+    );
+  };
+
+  const handleDeleteSelected = () => {
+    if (!selectedId) return;
+    commitSnapshot(objects);
+    setObjects((prev) => prev.filter((o) => o.instanceId !== selectedId));
+    setSelectedId(null);
+  };
+
+  const handleUndo = () => {
+    if (historyPast.length === 0) return;
+    const previous = historyPast[historyPast.length - 1];
+    setHistoryPast((prev) => prev.slice(0, -1));
+    setHistoryFuture((prev) => [objects, ...prev.slice(0, 19)]);
+    setObjects(previous);
+  };
+
+  const handleRedo = () => {
+    if (historyFuture.length === 0) return;
+    const next = historyFuture[0];
+    setHistoryFuture((prev) => prev.slice(1));
+    setHistoryPast((prev) => [...prev, objects]);
+    setObjects(next);
+  };
+
+  const handleRotateStep = (delta: number) => {
+    if (!selectedObj) return;
+    commitSnapshot(objects);
+    handleObjectTransform(selectedObj.instanceId, {
+      rotation: [
+        selectedObj.rotation[0],
+        Number((selectedObj.rotation[1] + delta).toFixed(3)),
+        selectedObj.rotation[2],
+      ],
+    });
+  };
+
+  const handleRotationAxis = (axis: 'x' | 'y' | 'z', degrees: number) => {
+    if (!selectedObj) return;
+    const rad = Number(((degrees * Math.PI) / 180).toFixed(3));
+    const [rx, ry, rz] = selectedObj.rotation;
+    const nextRot: [number, number, number] =
+      axis === 'x' ? [rad, ry, rz] : axis === 'y' ? [rx, rad, rz] : [rx, ry, rad];
+    handleObjectTransform(selectedObj.instanceId, { rotation: nextRot });
+  };
+
+  const handleResetRotation = () => {
+    if (!selectedObj) return;
+    commitSnapshot(objects);
+    handleObjectTransform(selectedObj.instanceId, { rotation: [0, 0, 0] });
+  };
+
+  const selectGizmoMode = (mode: GizmoMode) => {
+    setGizmoMode(mode);
+    if (!selectedId && objects.length > 0) {
+      setSelectedId(objects[0].instanceId);
+    }
+    if (!dockCollapsed && activeTab !== 'edit') {
+      setActiveTab('edit');
+    }
+  };
+
+  const handleWrapPresent = () => {
+    if (objects.length === 0) {
+      showToast('Place at least one gift object before wrapping.', 'info');
+      return;
+    }
+    const padding = PADDING_VALUES[paddingLevel];
+    const bounds = canvasRef.current?.computeBounds(padding);
+    if (!bounds) return;
+    setComputedBounds(bounds);
+    setSelectedId(null);
+    setIsAnimatingWrap(true);
+    playCozyChime('wrap');
+    canvasRef.current?.triggerWrapAnimation({
+      target: 'wrap',
+      bounds,
+      wrappingColor,
+      ribbonColor,
+      onComplete: () => {
+        setIsWrapped(true);
+        setIsAnimatingWrap(false);
+        showToast('Gift wrapped to fit your diorama!');
+      },
+    });
+  };
+
+  const handleUnwrapPreview = () => {
+    const bounds =
+      computedBounds ??
+      canvasRef.current?.computeBounds(PADDING_VALUES[paddingLevel]);
+    if (!bounds) {
+      setIsWrapped(false);
+      canvasRef.current?.clearWrapBox();
+      return;
+    }
+    setIsAnimatingWrap(true);
+    playCozyChime('unwrap');
+    canvasRef.current?.triggerWrapAnimation({
+      target: 'unwrap',
+      bounds,
+      wrappingColor,
+      ribbonColor,
+      onComplete: () => {
+        setIsWrapped(false);
+        setIsAnimatingWrap(false);
+        canvasRef.current?.clearWrapBox();
+      },
+    });
+  };
+
+  const handleSaveGift = async (saveStatus: 'draft' | 'wrapped') => {
+    if (!title.trim()) {
+      showToast('Please give your gift a short title.', 'info');
+      return;
+    }
+    if (objects.length === 0) {
+      showToast('Add at least one object before saving.', 'info');
+      return;
+    }
+    setSaving(true);
+    try {
+      const padding = PADDING_VALUES[paddingLevel];
+      const baseCalculated = canvasRef.current?.computeBounds(padding);
+      const bounds: GiftBoundsData | null = baseCalculated
+        ? {
+            ...baseCalculated,
+            baseShape,
+            baseSize,
+            baseColor: baseSideColor,
+            baseTopColor,
+            snowSeed,
+            snowDepth,
+          }
+        : computedBounds
+          ? {
+              ...computedBounds,
+              baseShape,
+              baseSize,
+              baseColor: baseSideColor,
+              baseTopColor,
+              snowSeed,
+              snowDepth,
+            }
+          : null;
+
+      const payload = {
+        connectionId: recipientId ? Number(recipientId) : null,
+        occasionId: occasionId ? Number(occasionId) : null,
+        title: title.trim(),
+        message: message.trim(),
+        wrappingColor,
+        ribbonColor,
+        paddingLevel,
+        sceneJson: objects,
+        boundsJson: bounds,
+        status: saveStatus,
+      };
+
+      if (editingGiftId) {
+        await api.updateGift(editingGiftId, payload);
+        showToast('Gift changes saved.');
+      } else {
+        const res = await api.createGift(payload);
+        setEditingGiftId(res.gift.id);
+        if (res.rewardFeedback) {
+          void refreshProfile();
+        }
+        showToast(
+          res.rewardFeedback
+            ? `Gift saved! ${res.rewardFeedback}`
+            : 'Gift saved to your gallery!',
+        );
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to save gift.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const allCatalogItems = useMemo(() => {
+    const classicItems = MODEL_CATALOG.map((m) => ({
+      ...m,
+      id: `classic_${m.type}`,
+      festival: 'default' as FestivalThemeId,
+    }));
+    return [...FESTIVAL_GIFT_CATALOG, ...classicItems];
+  }, []);
+
+  const uniqueModelTypes = useMemo(() => {
+    const seen = new Set<ModelType>();
+    return allCatalogItems.filter((item) => {
+      if (seen.has(item.type)) return false;
+      seen.add(item.type);
+      return true;
+    });
+  }, [allCatalogItems]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = objectSearch.trim().toLowerCase();
+    return allCatalogItems.filter((m) => {
+      const matchesFest =
+        festivalFilter === 'all'
+          ? true
+          : festivalFilter === 'classic'
+            ? m.festival === 'default'
+            : m.festival === festivalFilter;
+      const matchesCat = categoryFilter === 'all' || m.category === categoryFilter;
+      const matchesQuery =
+        !q ||
+        m.name.toLowerCase().includes(q) ||
+        m.description.toLowerCase().includes(q) ||
+        m.category.toLowerCase().includes(q) ||
+        m.occasionTags.some((t) => t.toLowerCase().includes(q));
+      return matchesFest && matchesCat && matchesQuery;
+    });
+  }, [allCatalogItems, festivalFilter, categoryFilter, objectSearch]);
+
+  const activeMood = useMemo(() => getOccasionPalette(moodSlug), [moodSlug]);
+
+  const applyOccasionMood = (slug: string, notify = false) => {
+    const p = getOccasionPalette(slug);
+    setMoodSlug(p.slug);
+    setBaseTopColor(p.baseTopColor);
+    setBaseSideColor(p.baseSideColor);
+    setWrappingColor(p.wrappingColor);
+    setRibbonColor(p.ribbonColor);
+    if (notify) {
+      showToast(`Applied ${p.label} palette to base, wrap, and lighting.`);
+    }
+  };
+
+  const selectedMeta = selectedObj
+    ? allCatalogItems.find((m) => m.type === selectedObj.modelType)
+    : null;
+
+  return (
+    <div
+      className="flex flex-col w-full h-[calc(100vh-4rem)] overflow-hidden select-none"
+      style={{ backgroundColor: 'var(--bg-canvas)' }}
+    >
+      {/* Unobstructed 3D Viewport Area — always sits completely above the dock */}
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+        <DioramaCanvas
+          ref={canvasRef}
+          objects={objects}
+          selectedId={selectedId}
+          gizmoMode={gizmoMode}
+          snowEnabled={snowEnabled}
+          particleTheme={activeParticleTheme}
+          theme={theme}
+          mood={activeMood}
+          baseConfig={{
+            shape: baseShape,
+            size: baseSize,
+            sideColor: baseSideColor,
+            topColor: baseTopColor,
+            snowSeed,
+            snowDepth,
+          }}
+          readOnly={isUnwrapViewer || isWrapped}
+          wrapState={{
+            wrapped: isWrapped,
+            bounds: computedBounds,
+            wrappingColor,
+            ribbonColor,
+          }}
+          onSelect={(id) => {
+            setSelectedId(id);
+            if (id && (activeTab === 'objects' || activeTab === 'base')) {
+              setActiveTab('edit');
+            }
+          }}
+          onObjectTransform={handleObjectTransform}
+          onContextStatusChange={setContextLost}
+        />
+
+      {contextLost && (
+        <div
+          className="absolute inset-0 z-20 flex items-center justify-center p-6 text-center"
+          style={{
+            backgroundColor:
+              theme === 'macchiato' ? 'rgba(200, 217, 223, 0.94)' : 'rgba(41, 44, 60, 0.92)',
+          }}
+        >
+          <div className="max-w-sm space-y-2">
+            <h2 className="font-display text-2xl font-semibold" style={{ color: 'var(--text-primary)' }}>
+              3D view paused
+            </h2>
+            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+              Your graphics context temporarily paused. Restoring automatically in a moment.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {loadingGift && (
+        <div
+          className="absolute inset-0 z-20 flex items-center justify-center text-sm"
+          style={{
+            backgroundColor:
+              theme === 'macchiato' ? 'rgba(200, 217, 223, 0.72)' : 'rgba(41, 44, 60, 0.7)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          Loading diorama...
+        </div>
+      )}
+
+      {/* Minimal Top-Left Context Label */}
+      <div
+        className="absolute top-4 left-4 z-10 rounded-xl border px-4 py-2.5 shadow-lg pointer-events-auto"
+        style={{
+          backgroundColor:
+            theme === 'macchiato' ? 'rgba(200, 217, 223, 0.94)' : 'rgba(41, 44, 60, 0.92)',
+          borderColor: 'var(--border-hairline)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        <p className="font-display text-base font-semibold leading-tight truncate max-w-[260px]">
+          {title || 'Untitled Diorama'}
+        </p>
+        <p className="mt-0.5 text-xs capitalize" style={{ color: 'var(--text-muted)' }}>
+          {baseShape} base
+          <span aria-hidden="true"> · </span>
+          <span className="font-mono-tabular">{objects.length}</span>{' '}
+          {objects.length === 1 ? 'object' : 'objects'}
+          {selectedMeta && (
+            <>
+              <span aria-hidden="true"> · </span>
+              {selectedMeta.name}
+            </>
+          )}
+        </p>
+        <p className="mt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+          Drag to pan · Double-click &amp; drag to orbit
+        </p>
+      </div>
+
+      {/* Quick Transform & Snow Bar (Top-Right of 3D Viewport) */}
+      {!isUnwrapViewer && !isWrapped && (
+        <div
+          className="absolute top-4 right-4 z-10 flex flex-wrap items-center justify-end gap-1 rounded-xl border p-1 shadow-lg pointer-events-auto backdrop-blur-md"
+          style={{
+            backgroundColor: 'var(--bg-mantle)',
+            borderColor: 'var(--border-hairline)',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setSnowEnabled((s) => !s)}
+            className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg transition-colors cursor-pointer text-xs font-medium"
+            style={{
+              backgroundColor: snowEnabled ? 'var(--bg-elevated)' : 'transparent',
+              color: snowEnabled ? 'var(--accent)' : 'var(--text-muted)',
+            }}
+            title={
+              snowEnabled
+                ? `Hide ${activeParticlePreset.label}`
+                : `Show ${activeParticlePreset.label}`
+            }
+            aria-label={
+              snowEnabled
+                ? `Hide ${activeParticlePreset.label}`
+                : `Show ${activeParticlePreset.label}`
+            }
+          >
+            {activeParticleTheme === 'christmas' ? (
+              <Snowflake className="h-3.5 w-3.5" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          <select
+            value={activeParticleTheme}
+            onChange={(e) => {
+              const next = e.target.value as FestivalThemeId;
+              setParticleOverride(next);
+              setSnowEnabled(true);
+            }}
+            aria-label="Ambient particle effect"
+            className="rounded-lg px-1.5 py-1 text-[11px] font-medium outline-none cursor-pointer bg-transparent"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            {Object.values(STUDIO_PARTICLE_PRESETS).map((preset) => (
+              <option
+                key={preset.id}
+                value={preset.id}
+                style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
+              >
+                {preset.label}
+              </option>
+            ))}
+          </select>
+
+          <div
+            className="w-px h-5 mx-0.5 shrink-0"
+            style={{ backgroundColor: 'var(--border-hairline)' }}
+            aria-hidden="true"
+          />
+
+          {(
+            [
+              ['translate', 'Move', Move],
+              ['rotate', 'Rotate', RotateCw],
+              ['scale', 'Resize', Scaling],
+            ] as const
+          ).map(([mode, label, Icon]) => {
+            const active = gizmoMode === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => selectGizmoMode(mode)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                style={{
+                  backgroundColor: active ? 'var(--accent)' : 'transparent',
+                  color: active ? 'var(--accent-contrast)' : 'var(--text-primary)',
+                }}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Viewer Unwrap Floating CTA */}
+      {isUnwrapViewer && (
+        <div className="absolute top-4 right-4 z-10 flex items-center gap-2 pointer-events-auto">
+          <button
+            type="button"
+            disabled={isAnimatingWrap}
+            onClick={isWrapped ? handleUnwrapPreview : handleWrapPresent}
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl shadow-lg cursor-pointer disabled:opacity-60"
+            style={{
+              backgroundColor: 'var(--accent)',
+              color: 'var(--accent-contrast)',
+            }}
+          >
+            {isWrapped ? <PackageOpen className="h-4 w-4" /> : <Gift className="h-4 w-4" />}
+            <span>{isWrapped ? 'Unwrap Present' : 'Re-wrap Present'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(`/studio?giftId=${editingGiftId}`)}
+            className="px-4 py-2.5 text-sm font-medium rounded-xl border cursor-pointer"
+            style={{
+              backgroundColor:
+                theme === 'macchiato' ? 'rgba(200, 217, 223, 0.94)' : 'rgba(41, 44, 60, 0.92)',
+              borderColor: 'var(--border-strong)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            Edit Scene
+          </button>
+        </div>
+      )}
+      </div>
+
+      {/* Bottom Control Dock — stacked cleanly below the 3D viewport so it never obscures the base */}
+      {!isUnwrapViewer && (
+        <div
+          className="shrink-0 w-full border-t z-20 flex flex-col items-center"
+          style={{
+            backgroundColor: 'var(--bg-mantle)',
+            borderColor: 'var(--border-strong)',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setDockCollapsed((p) => !p)}
+            className="inline-flex items-center gap-1.5 px-4 py-1 text-[11px] font-medium cursor-pointer transition-opacity opacity-80 hover:opacity-100"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {dockCollapsed ? (
+              <ChevronUp className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" />
+            )}
+            <span>{dockCollapsed ? 'Show Controls' : 'Hide Controls'}</span>
+          </button>
+
+          {!dockCollapsed && (
+            <div
+              className="w-full max-w-[1060px] mx-auto px-3 pb-2"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              <div
+                className="w-full rounded-xl border overflow-hidden"
+                style={{
+                  backgroundColor: 'var(--bg-canvas)',
+                  borderColor: 'var(--border-hairline)',
+                }}
+              >
+            {/* Dock Tab Row */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b"
+              style={{ borderColor: 'var(--border-hairline)' }}
+            >
+              <div className="flex items-center gap-1 overflow-x-auto">
+                {(
+                  [
+                    { id: 'objects', label: 'Gifts', icon: Box },
+                    { id: 'base', label: 'Base Shape', icon: Layers },
+                    { id: 'edit', label: 'Size & Shape', icon: Move },
+                    { id: 'colors', label: 'Colors', icon: Palette },
+                    { id: 'wrap', label: 'Wrap & Save', icon: Gift },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => {
+                  const active = activeTab === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setActiveTab(id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      style={{
+                        backgroundColor: active ? 'var(--accent)' : 'transparent',
+                        color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={historyPast.length === 0}
+                  className="p-1.5 rounded-lg opacity-75 hover:opacity-100 disabled:opacity-30 cursor-pointer"
+                  title="Undo"
+                  aria-label="Undo"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={historyFuture.length === 0}
+                  className="p-1.5 rounded-lg opacity-75 hover:opacity-100 disabled:opacity-30 cursor-pointer"
+                  title="Redo"
+                  aria-label="Redo"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => canvasRef.current?.resetCamera()}
+                  className="px-2.5 py-1 text-xs rounded-lg border opacity-85 hover:opacity-100 cursor-pointer whitespace-nowrap"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
+                  Reset View
+                </button>
+              </div>
+            </div>
+
+            {/* Tab Content Area */}
+            <div className="px-4 py-2.5 max-h-[248px] overflow-y-auto">
+              {/* OBJECTS / GIFTS LIBRARY (~20 gifts per festival + 33 everyday classics) */}
+              {activeTab === 'objects' && (
+                <div className="space-y-2">
+                  {/* Festival Calendar Filter Chips */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    {FESTIVAL_CATALOG_LABELS.map((chip) => {
+                      const active = festivalFilter === chip.id;
+                      const count =
+                        chip.id === 'all'
+                          ? allCatalogItems.length
+                          : chip.id === 'classic'
+                            ? MODEL_CATALOG.length
+                            : FESTIVAL_GIFT_CATALOG.filter((g) => g.festival === chip.id).length;
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => {
+                            setFestivalFilter(chip.id);
+                            if (chip.id !== 'all' && chip.id !== 'classic') {
+                              setParticleOverride(chip.id);
+                              setSnowEnabled(true);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          style={{
+                            backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',
+                            color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                            borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
+                          }}
+                        >
+                          <span aria-hidden="true">{chip.emoji}</span>
+                          <span>{chip.label}</span>
+                          <span className="opacity-70 text-[10px]">({count})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 overflow-x-auto">
+                      {(
+                        [
+                          ['all', `All (${filteredCatalog.length})`],
+                          ['festive', 'Festive'],
+                          ['celebration', 'Celebration'],
+                          ['keepsake', 'Keepsakes'],
+                          ['cozy', 'Cozy'],
+                          ['nature', 'Nature'],
+                          ['furniture', 'Furniture'],
+                        ] as const
+                      ).map(([key, label]) => {
+                        const active = categoryFilter === key;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setCategoryFilter(key)}
+                            className="px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            style={{
+                              backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                              color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                            }}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="relative w-44 shrink-0">
+                      <Search
+                        className="h-3 w-3 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                        style={{ color: 'var(--text-muted)' }}
+                      />
+                      <input
+                        type="text"
+                        value={objectSearch}
+                        onChange={(e) => setObjectSearch(e.target.value)}
+                        placeholder="Find a gift..."
+                        className="w-full rounded-lg border pl-7 pr-2.5 py-1 text-xs outline-none"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
+                    {filteredCatalog.slice(0, 60).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleAddObject(item)}
+                        className="group shrink-0 w-[126px] text-left rounded-xl border p-2 transition-colors hover:border-[var(--accent)] cursor-pointer flex flex-col justify-between"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                        }}
+                      >
+                        <div
+                          className="w-full rounded-lg px-1.5 py-1.5 flex items-center justify-center mb-1.5"
+                          style={{ backgroundColor: 'var(--bg-elevated)' }}
+                        >
+                          <ModelPreviewThumb
+                            modelType={item.type}
+                            color={item.defaultColor}
+                            secondaryColor={item.defaultSecondaryColor}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold truncate">{item.name}</p>
+                          <div className="flex items-center justify-between gap-1 mt-0.5">
+                            <span
+                              className="text-[10px] capitalize truncate"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {item.festival !== 'default'
+                                ? item.festival.replace('_', ' ')
+                                : item.category}
+                            </span>
+                            <span
+                              className="text-[10px] font-medium shrink-0 opacity-75 group-hover:opacity-100"
+                              style={{ color: 'var(--accent)' }}
+                            >
+                              + Add
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                    {filteredCatalog.length > 60 && (
+                      <div
+                        className="shrink-0 w-[140px] rounded-xl border p-3 flex flex-col items-center justify-center text-center text-[11px]"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        +{filteredCatalog.length - 60} more. Pick a festival or search to narrow down.
+                      </div>
+                    )}
+                    {filteredCatalog.length === 0 && (
+                      <p className="text-xs py-3" style={{ color: 'var(--text-muted)' }}>
+                        No gift models match “{objectSearch}”.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* BASE SHAPE & BASE CUSTOMIZATION TAB */}
+              {activeTab === 'base' && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {BASE_SHAPE_OPTIONS.map((opt) => {
+                        const active = baseShape === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setBaseShape(opt.value)}
+                            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-xl border transition-colors cursor-pointer whitespace-nowrap"
+                            style={{
+                              backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',
+                              borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
+                              color: active ? 'var(--accent-contrast)' : 'var(--text-primary)',
+                            }}
+                          >
+                            <BaseShapeIcon shape={opt.value} />
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label
+                        className="flex items-center gap-2 text-xs"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <span>Base Size</span>
+                        <input
+                          type="range"
+                          min={0.7}
+                          max={1.45}
+                          step={0.05}
+                          value={baseSize}
+                          onChange={(e) => setBaseSize(Number(e.target.value))}
+                          className="w-24 accent-[var(--accent)]"
+                        />
+                        <span className="font-mono-tabular w-9">{baseSize.toFixed(2)}x</span>
+                      </label>
+
+                      <label
+                        className="flex items-center gap-2 text-xs"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <span>Snow Drifts</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1.5}
+                          step={0.05}
+                          value={snowDepth}
+                          onChange={(e) => setSnowDepth(Number(e.target.value))}
+                          className="w-24 accent-[var(--accent)]"
+                        />
+                        <span className="font-mono-tabular w-10">{Math.round(snowDepth * 100)}%</span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => setSnowSeed(Math.floor(Math.random() * 900000) + 1)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer whitespace-nowrap"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <Shuffle className="h-3 w-3" />
+                        <span>New Drifts</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick Occasion Mood Theme Selector */}
+                  <div
+                    className="flex flex-wrap items-center gap-1.5 pt-2 border-t"
+                    style={{ borderColor: 'var(--border-hairline)' }}
+                  >
+                    <span className="text-xs mr-1" style={{ color: 'var(--text-muted)' }}>
+                      Occasion Mood
+                    </span>
+                    {OCCASION_STUDIO_PALETTES.map((pal) => {
+                      const active = moodSlug === pal.slug;
+                      return (
+                        <button
+                          key={pal.slug}
+                          type="button"
+                          onClick={() => applyOccasionMood(pal.slug, true)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border cursor-pointer transition-colors whitespace-nowrap"
+                          style={{
+                            backgroundColor: active ? 'var(--bg-elevated)' : 'var(--bg-surface)',
+                            borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
+                            color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: pal.swatch }}
+                            aria-hidden="true"
+                          />
+                          <span>{pal.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                    <ColorSwatchPicker
+                      label="Base Top Surface"
+                      includeNeutrals
+                      size="sm"
+                      value={baseTopColor}
+                      onChange={(hex) => setBaseTopColor(hex)}
+                    />
+                    <ColorSwatchPicker
+                      label="Base Side & Body"
+                      includeNeutrals
+                      size="sm"
+                      value={baseSideColor}
+                      onChange={(hex) => setBaseSideColor(hex)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* SIZE, SHAPE STYLE & TRANSFORM TAB */}
+              {activeTab === 'edit' && (
+                <div className="space-y-3">
+                  {!selectedObj ? (
+                    <p className="text-sm py-2" style={{ color: 'var(--text-secondary)' }}>
+                      Click any gift in the 3D scene to customize its shape style, width, height, depth, rotation, or swap it for another item.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              ['translate', 'Move (G)', Move],
+                              ['rotate', 'Rotate (R)', RotateCw],
+                              ['scale', 'Resize (S)', Scaling],
+                            ] as const
+                          ).map(([mode, label, Icon]) => {
+                            const active = gizmoMode === mode;
+                            return (
+                              <button
+                                key={mode}
+                                type="button"
+                                onClick={() => setGizmoMode(mode)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer whitespace-nowrap"
+                                style={{
+                                  backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                                  borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
+                                }}
+                              >
+                                <Icon className="h-3.5 w-3.5" />
+                                <span>{label}</span>
+                              </button>
+                            );
+                          })}
+
+                          <button
+                            type="button"
+                            onClick={() => handleRotateStep(-Math.PI / 8)}
+                            className="p-1.5 rounded-lg border cursor-pointer"
+                            style={{ borderColor: 'var(--border-hairline)' }}
+                            title="Rotate left"
+                            aria-label="Rotate left"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRotateStep(Math.PI / 8)}
+                            className="p-1.5 rounded-lg border cursor-pointer"
+                            style={{ borderColor: 'var(--border-hairline)' }}
+                            title="Rotate right"
+                            aria-label="Rotate right"
+                          >
+                            <RotateCw className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <select
+                            aria-label="Replace selected object"
+                            value={selectedObj.modelType}
+                            onChange={(e) => handleReplaceSelected(e.target.value as ModelType)}
+                            className="rounded-lg border px-2 py-1 text-xs outline-none max-w-[150px]"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border-hairline)',
+                            }}
+                          >
+                            {uniqueModelTypes.map((m) => (
+                              <option key={m.type} value={m.type}>
+                                {m.name}
+                              </option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
+                            onClick={handleDuplicateSelected}
+                            className="p-1.5 rounded-lg border cursor-pointer"
+                            style={{ borderColor: 'var(--border-hairline)' }}
+                            title="Duplicate"
+                            aria-label="Duplicate selected object"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleDeleteSelected}
+                            className="p-1.5 rounded-lg border cursor-pointer"
+                            style={{
+                              borderColor: 'var(--border-hairline)',
+                              color: 'var(--danger)',
+                            }}
+                            title="Remove"
+                            aria-label="Remove selected object"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Object Shape Style + Width / Height / Depth Sliders */}
+                      <div className="flex flex-wrap items-center justify-between gap-4 pt-1 border-t" style={{ borderColor: 'var(--border-hairline)' }}>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs mr-1" style={{ color: 'var(--text-muted)' }}>
+                            Shape
+                          </span>
+                          {OBJECT_SHAPE_OPTIONS.map((opt) => {
+                            const active = (selectedObj.shapeStyle ?? 'classic') === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => handleShapeStyleChange(opt.value)}
+                                className="px-2.5 py-1 text-xs font-medium rounded-md border cursor-pointer whitespace-nowrap"
+                                style={{
+                                  backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',
+                                  borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
+                                  color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                                }}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setLockRatio((p) => !p)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border cursor-pointer"
+                          style={{
+                            borderColor: 'var(--border-hairline)',
+                            backgroundColor: lockRatio ? 'var(--bg-surface)' : 'transparent',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {lockRatio ? (
+                            <Lock className="h-3 w-3" />
+                          ) : (
+                            <Unlock className="h-3 w-3" />
+                          )}
+                          <span>{lockRatio ? 'Proportions Locked' : 'Free Resize'}</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                          <span className="w-12">Width</span>
+                          <input
+                            type="range"
+                            min={0.35}
+                            max={2.4}
+                            step={0.05}
+                            value={selectedObj.scale[0]}
+                            onChange={(e) => handleScaleAxis('x', Number(e.target.value))}
+                            className="flex-1 accent-[var(--accent)]"
+                          />
+                          <span className="font-mono-tabular w-8">{selectedObj.scale[0].toFixed(2)}</span>
+                        </label>
+                        <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                          <span className="w-12">Height</span>
+                          <input
+                            type="range"
+                            min={0.35}
+                            max={2.4}
+                            step={0.05}
+                            value={selectedObj.scale[1]}
+                            onChange={(e) => handleScaleAxis('y', Number(e.target.value))}
+                            className="flex-1 accent-[var(--warm)]"
+                          />
+                          <span className="font-mono-tabular w-8">{selectedObj.scale[1].toFixed(2)}</span>
+                        </label>
+                        <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                          <span className="w-12">Depth</span>
+                          <input
+                            type="range"
+                            min={0.35}
+                            max={2.4}
+                            step={0.05}
+                            value={selectedObj.scale[2]}
+                            onChange={(e) => handleScaleAxis('z', Number(e.target.value))}
+                            className="flex-1 accent-[var(--info)]"
+                          />
+                          <span className="font-mono-tabular w-8">{selectedObj.scale[2].toFixed(2)}</span>
+                        </label>
+                      </div>
+
+                      {/* Rotation Sliders (Turn Y, Tilt X, Roll Z) */}
+                      <div
+                        className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_auto] gap-3 items-center pt-1.5 border-t"
+                        style={{ borderColor: 'var(--border-hairline)' }}
+                      >
+                        <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                          <span className="w-12">Turn</span>
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={1}
+                            value={Math.round((selectedObj.rotation[1] * 180) / Math.PI)}
+                            onChange={(e) => handleRotationAxis('y', Number(e.target.value))}
+                            className="flex-1 accent-[var(--warm)]"
+                          />
+                          <span className="font-mono-tabular w-9 text-right">
+                            {Math.round((selectedObj.rotation[1] * 180) / Math.PI)}°
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                          <span className="w-12">Tilt X</span>
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={1}
+                            value={Math.round((selectedObj.rotation[0] * 180) / Math.PI)}
+                            onChange={(e) => handleRotationAxis('x', Number(e.target.value))}
+                            className="flex-1 accent-[var(--rose)]"
+                          />
+                          <span className="font-mono-tabular w-9 text-right">
+                            {Math.round((selectedObj.rotation[0] * 180) / Math.PI)}°
+                          </span>
+                        </label>
+                        <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                          <span className="w-12">Roll Z</span>
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={1}
+                            value={Math.round((selectedObj.rotation[2] * 180) / Math.PI)}
+                            onChange={(e) => handleRotationAxis('z', Number(e.target.value))}
+                            className="flex-1 accent-[var(--info)]"
+                          />
+                          <span className="font-mono-tabular w-9 text-right">
+                            {Math.round((selectedObj.rotation[2] * 180) / Math.PI)}°
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleResetRotation}
+                          className="px-2.5 py-1 text-[11px] font-medium rounded-md border cursor-pointer whitespace-nowrap"
+                          style={{
+                            borderColor: 'var(--border-hairline)',
+                            backgroundColor: 'var(--bg-surface)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          Reset Angle
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* COLORS TAB */}
+              {activeTab === 'colors' && (
+                <div className="space-y-3">
+                  {!selectedObj ? (
+                    <div className="space-y-3">
+                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        Select any gift object to recolor it — or customize the diorama base palette below:
+                      </p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <ColorSwatchPicker
+                          label="Base Top Color"
+                          swatches={ALL_OBJECT_SWATCHES}
+                          size="sm"
+                          value={baseTopColor}
+                          onChange={(hex) => setBaseTopColor(hex)}
+                        />
+                        <ColorSwatchPicker
+                          label="Base Side Color"
+                          swatches={ALL_OBJECT_SWATCHES}
+                          size="sm"
+                          value={baseSideColor}
+                          onChange={(hex) => setBaseSideColor(hex)}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                          Recoloring <strong style={{ color: 'var(--text-primary)' }}>{selectedMeta?.name}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleRandomizeColors}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border cursor-pointer"
+                          style={{
+                            borderColor: 'var(--border-hairline)',
+                            backgroundColor: 'var(--bg-surface)',
+                          }}
+                        >
+                          <Shuffle className="h-3 w-3" />
+                          <span>Shuffle Colors</span>
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <ColorSwatchPicker
+                          label="Primary Color"
+                          includeNeutrals
+                          size="sm"
+                          value={selectedObj.color}
+                          onChange={(hex) => handleColorChange('primary', hex)}
+                        />
+                        <ColorSwatchPicker
+                          label="Accent / Ribbon / Trim"
+                          swatches={MACCHIATO_SWATCHES}
+                          size="sm"
+                          value={selectedObj.secondaryColor ?? '#f5a97f'}
+                          onChange={(hex) => handleColorChange('secondary', hex)}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* WRAP & SAVE TAB */}
+              {activeTab === 'wrap' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input
+                      type="text"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="Gift title"
+                      maxLength={80}
+                      className="rounded-lg border px-3 py-1.5 text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-hairline)',
+                      }}
+                    />
+                    <select
+                      value={recipientId}
+                      onChange={(e) => setRecipientId(e.target.value)}
+                      aria-label="Intended recipient"
+                      className="rounded-lg border px-3 py-1.5 text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-hairline)',
+                      }}
+                    >
+                      <option value="">Recipient (optional)</option>
+                      {connections.map((c) => (
+                        <option key={c.id} value={String(c.id)}>
+                          {c.name} ({c.relationship})
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={occasionId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setOccasionId(nextId);
+                        const occ = occasions.find((o) => String(o.id) === nextId);
+                        if (occ) applyOccasionMood(occ.slug, true);
+                      }}
+                      aria-label="Occasion theme"
+                      className="rounded-lg border px-3 py-1.5 text-xs outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-hairline)',
+                      }}
+                    >
+                      {occasions.map((o) => (
+                        <option key={o.id} value={String(o.id)}>
+                          {o.name}
+                          {o.isActive ? '' : ' (Preview)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <ColorSwatchPicker
+                      label="Wrapping Paper"
+                      swatches={MACCHIATO_SWATCHES}
+                      size="sm"
+                      value={wrappingColor}
+                      onChange={(hex) => setWrappingColor(hex)}
+                    />
+                    <ColorSwatchPicker
+                      label="Ribbon & Bow"
+                      swatches={MACCHIATO_SWATCHES}
+                      size="sm"
+                      value={ribbonColor}
+                      onChange={(hex) => setRibbonColor(hex)}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                    <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                      <input
+                        type="text"
+                        value={message}
+                        onChange={(e) => setMessage(e.target.value)}
+                        placeholder="Write a warm note to tuck inside..."
+                        maxLength={500}
+                        className="flex-1 rounded-lg border px-3 py-1.5 text-xs outline-none"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                        }}
+                      />
+                      <select
+                        value={paddingLevel}
+                        onChange={(e) => setPaddingLevel(e.target.value as PaddingLevel)}
+                        aria-label="Box padding"
+                        className="rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                        }}
+                      >
+                        <option value="snug">Snug Fit</option>
+                        <option value="cozy">Cozy Padding</option>
+                        <option value="generous">Generous Box</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isAnimatingWrap}
+                        onClick={isWrapped ? handleUnwrapPreview : handleWrapPresent}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        style={{
+                          borderColor: 'var(--accent)',
+                          color: 'var(--text-primary)',
+                          backgroundColor: 'var(--bg-surface)',
+                        }}
+                      >
+                        {isWrapped ? (
+                          <PackageOpen className="h-3.5 w-3.5" />
+                        ) : (
+                          <Gift className="h-3.5 w-3.5" />
+                        )}
+                        <span>{isWrapped ? 'Unwrap Preview' : 'Wrap Present'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => handleSaveGift(isWrapped ? 'wrapped' : 'draft')}
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        style={{
+                          backgroundColor: 'var(--accent)',
+                          color: 'var(--accent-contrast)',
+                        }}
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>
+                          {saving ? 'Saving...' : editingGiftId ? 'Update Gift' : 'Save Gift'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+            </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
