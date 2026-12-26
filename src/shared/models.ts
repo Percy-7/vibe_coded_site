@@ -769,3 +769,14 @@ export interface AccountInfo {
   hasPassword: boolean;
   identities: AccountIdentity[];
 }
+
+export interface ReceivedFile {
+  id: number;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  note: string;
+  senderName: string;
+  createdAt: string;
+  downloadedAt: string | null;
+}

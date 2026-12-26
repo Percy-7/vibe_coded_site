@@ -29,7 +29,7 @@ const ACCEPTED_FILE_EXTENSIONS = [
   '.pptx',
 ];
 
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 function formatFileSize(bytes: number): string {
   const kb = bytes / 1024;
@@ -92,7 +92,7 @@ export function CheckinModal({
       return;
     }
     if (file.size > MAX_FILE_BYTES) {
-      setError('Please choose a file that is 10 MB or smaller.');
+      setError('Please choose a file that is 4 MB or smaller.');
       setSelectedFile(null);
       return;
     }
@@ -109,6 +109,16 @@ export function CheckinModal({
     setSaving(true);
     setError(null);
     try {
+      let deliveryNote = '';
+      if (isFileActivity && selectedFile) {
+        const sent = await api.sendFile(connection.id, selectedFile, note.trim());
+        deliveryNote =
+          sent.delivery === 'delivered'
+            ? ` Delivered to ${sent.recipientName}.`
+            : sent.delivery === 'pending_email'
+              ? ` It will appear for ${sent.recipientName} when they sign in with Google as ${sent.recipientEmail}.`
+              : ` ${sent.recipientName} has no email saved, so it can't reach them yet. Add their email, then it is delivered.`;
+      }
       const res = await api.logCheckin({
         connectionId: connection.id,
         activityType,
@@ -124,7 +134,7 @@ export function CheckinModal({
       });
       setNote('');
       setSelectedFile(null);
-      onSaved({ feedback: res.feedback, profile: res.profile });
+      onSaved({ feedback: res.feedback + deliveryNote, profile: res.profile });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save check-in.');

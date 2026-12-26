@@ -4,6 +4,8 @@ import {
   Calendar,
   ChevronDown,
   Edit3,
+  Download,
+  FileText,
   Gift,
   Inbox,
   PackageOpen,
@@ -22,6 +24,7 @@ import {
   type ConnectionItem,
   type GiftItem,
   type GiftSeason,
+  type ReceivedFile,
 } from '../../shared/models';
 import { MACCHIATO_SWATCHES } from '../../shared/palette';
 import { ColorSwatchPicker } from '../../components/ColorSwatchPicker';
@@ -274,6 +277,7 @@ export function GiftsGalleryView() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [receivedFiles, setReceivedFiles] = useState<ReceivedFile[]>([]);
   const [sendTarget, setSendTarget] = useState<GiftItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GiftItem | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -287,11 +291,13 @@ export function GiftsGalleryView() {
     setLoading(true);
     setError(null);
     try {
-      const [gRes, cRes, rRes] = await Promise.all([
+      const [gRes, cRes, rRes, fRes] = await Promise.all([
         api.getGifts(),
         api.getConnections(),
         api.getReceivedGifts().catch(() => ({ gifts: [] as GiftItem[] })),
+        api.getReceivedFiles().catch(() => ({ files: [] as ReceivedFile[] })),
       ]);
+      setReceivedFiles(fRes.files);
       // Gifts other people sent to this account are merged in as "received" (read-only).
       setGifts([...gRes.gifts, ...rRes.gifts]);
       setConnections(cRes.connections);
@@ -887,6 +893,52 @@ export function GiftsGalleryView() {
                   ))}
                 </div>
               )}
+            </section>
+          )}
+
+          {/* Custom gifts (files) sent to me */}
+          {receivedFiles.length > 0 && (
+            <section className="space-y-4">
+              <div className="flex items-center gap-2.5">
+                <FileText className="h-5 w-5" style={{ color: 'var(--accent)' }} />
+                <h2 className="font-display text-2xl font-semibold">Custom Gifts Sent to You</h2>
+                <span
+                  className="font-mono-tabular text-xs font-semibold px-2 py-0.5 rounded-md"
+                  style={{ backgroundColor: 'var(--bg-mantle)', color: 'var(--text-secondary)' }}
+                >
+                  {receivedFiles.length}
+                </span>
+              </div>
+              <ul className="space-y-2">
+                {receivedFiles.map((f) => (
+                  <li
+                    key={f.id}
+                    className="rounded-2xl border px-5 py-3.5 flex items-center justify-between gap-3"
+                    style={{ backgroundColor: 'var(--bg-mantle)', borderColor: 'var(--border-hairline)' }}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold truncate">{f.fileName}</p>
+                      <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                        From {f.senderName} · {(f.fileSize / 1024).toFixed(f.fileSize > 1048576 ? 0 : 1)} KB
+                        {f.note ? ` · “${f.note}”` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void api
+                          .downloadFile(f.id, f.fileName)
+                          .catch((err) => showToast(err instanceof Error ? err.message : 'Download failed.', 'error'))
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                      style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Download</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
             </section>
           )}
 

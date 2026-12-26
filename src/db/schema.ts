@@ -2,6 +2,7 @@ import { relations } from 'drizzle-orm';
 import {
   boolean,
   check,
+  customType,
   index,
   integer,
   jsonb,
@@ -12,6 +13,12 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return 'bytea';
+  },
+});
 
 export interface SceneObjectJson {
   instanceId: string;
@@ -207,6 +214,32 @@ export const userIdentities = pgTable(
       .on(table.type, table.value)
       .where(sql`${table.verified} = true`),
     uniqueIndex('user_identities_user_value_uidx').on(table.userId, table.type, table.value),
+  ],
+);
+
+// Files sent via "Send Custom Gift" (demo: stored in Postgres, capped at 4 MB to fit Vercel's request limit).
+export const sharedFiles = pgTable(
+  'shared_files',
+  {
+    id: serial('id').primaryKey(),
+    senderUserId: integer('sender_user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    connectionId: integer('connection_id').references(() => connections.id, { onDelete: 'set null' }),
+    recipientUserId: integer('recipient_user_id').references(() => users.id, { onDelete: 'set null' }),
+    recipientEmail: text('recipient_email'),
+    fileName: text('file_name').notNull(),
+    mimeType: text('mime_type').notNull().default('application/octet-stream'),
+    fileSize: integer('file_size').notNull(),
+    note: text('note').notNull().default(''),
+    data: bytea('data').notNull(),
+    downloadedAt: timestamp('downloaded_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('shared_files_sender_idx').on(table.senderUserId),
+    index('shared_files_recipient_idx').on(table.recipientUserId),
+    index('shared_files_recipient_email_idx').on(table.recipientEmail),
   ],
 );
 

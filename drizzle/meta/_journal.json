@@ -15,6 +15,13 @@
       "when": 1798324500299,
       "tag": "0001_careless_ma_gnuci",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798327420555,
+      "tag": "0002_dizzy_sally_floyd",
+      "breakpoints": true
     }
   ]
 }

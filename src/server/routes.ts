@@ -1,4 +1,4 @@
-import { Router, type Response } from 'express';
+import express, { Router, type Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { DatabaseUnavailableError, isDbConfigured, isProdEnv } from '../db/index.ts';
@@ -13,6 +13,14 @@ import type { FestivalRegion } from '../shared/festivals.ts';
 import { ALL_MODEL_TYPES } from '../shared/models.ts';
 import { extractRequestMeta, logAuditEvent } from './audit.ts';
 import { verifyGoogleAccessToken } from './googleAuth.ts';
+import {
+  claimFilesForUser,
+  deliverFilesForConnection,
+  getFileForUser,
+  listReceivedFiles,
+  MAX_SHARED_FILE_BYTES,
+  sendFileToConnection,
+} from './fileService.ts';
 import {
   addIdentity,
   claimPendingGifts,
@@ -490,6 +498,7 @@ apiRouter.post('/auth/google', authRateLimiter, async (req, res) => {
     await addIdentity(profile.id, 'google', identity.sub, true);
     await addIdentity(profile.id, 'email', identity.email, true);
     await claimPendingGifts(profile.id);
+    await claimFilesForUser(profile.id, (await getAccount(profile.id)).identities.filter((i) => i.type === 'email' && i.verified).map((i) => i.value));
     const session = await createPersistentSession(
       { id: profile.id, uid: profile.uid, displayName: profile.displayName, email: profile.email },
       meta,
@@ -710,6 +719,7 @@ apiRouter.post('/account/link-google', async (req: AuthRequest, res) => {
       }
     }
     await claimPendingGifts(user.id);
+    await claimFilesForUser(user.id, (await getAccount(user.id)).identities.filter((i) => i.type === 'email' && i.verified).map((i) => i.value));
     res.json(await getAccount(user.id));
   } catch (error) {
     handleError(res, error);
@@ -793,6 +803,7 @@ apiRouter.post('/connections', async (req: AuthRequest, res) => {
     });
     if (created && (created as { email?: string | null }).email) {
       await deliverTaggedGiftsForConnection(user.id, created.id).catch(() => undefined);
+      await deliverFilesForConnection(user.id, created.id).catch(() => undefined);
     }
     res.status(201).json({ connection: created });
   } catch (error) {
@@ -820,6 +831,7 @@ apiRouter.patch('/connections/:id', async (req: AuthRequest, res) => {
     }
     if ((updated as { email?: string | null }).email) {
       await deliverTaggedGiftsForConnection(user.id, id).catch(() => undefined);
+      await deliverFilesForConnection(user.id, id).catch(() => undefined);
     }
     res.json({ connection: updated });
   } catch (error) {
@@ -1157,7 +1169,7 @@ const ALLOWED_FILE_EXTENSIONS = new Set([
   '.pptx',
 ]);
 
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
 
 function sanitizeFileName(raw: string): string {
   const base = raw.split(/[\\/]/).pop() ?? '';
@@ -1176,7 +1188,7 @@ function getFileExtension(name: string): string {
 
 const attachmentSchema = z.object({
   fileName: z.string().trim().min(1, 'File name is required').max(160),
-  fileSize: z.number().int().min(1, 'File cannot be empty').max(MAX_ATTACHMENT_BYTES, 'File must be 10 MB or smaller'),
+  fileSize: z.number().int().min(1, 'File cannot be empty').max(MAX_ATTACHMENT_BYTES, 'File must be 4 MB or smaller'),
   mimeType: z.string().trim().max(120).optional().default('application/octet-stream'),
 });
 
@@ -1185,6 +1197,75 @@ const checkinSchema = z.object({
   activityType: z.enum(['message', 'call', 'visit', 'occasion', 'gift', 'file']),
   note: z.string().trim().max(400).default(''),
   attachment: attachmentSchema.optional(),
+});
+
+// ---------- Custom gifts: files sent to a connection ----------
+// Raw bytes in the body (no base64 overhead); metadata in headers. Capped to fit Vercel's 4.5 MB request limit.
+apiRouter.post(
+  '/files',
+  express.raw({ type: 'application/octet-stream', limit: MAX_SHARED_FILE_BYTES }),
+  async (req: AuthRequest, res) => {
+    try {
+      const connectionId = parsePositiveId(String(req.headers['x-connection-id'] ?? ''));
+      const rawName = decodeURIComponent(String(req.headers['x-file-name'] ?? ''));
+      const note = decodeURIComponent(String(req.headers['x-note'] ?? '')).slice(0, 400);
+      const mimeType = String(req.headers['x-file-type'] ?? 'application/octet-stream').slice(0, 120);
+      const data = req.body as Buffer;
+      if (!connectionId || !Buffer.isBuffer(data) || data.length === 0) {
+        res.status(400).json({ error: 'Choose a person and a non-empty file.' });
+        return;
+      }
+      const cleanName = sanitizeFileName(rawName);
+      if (!cleanName || !ALLOWED_FILE_EXTENSIONS.has(getFileExtension(cleanName))) {
+        res.status(400).json({ error: 'Unsupported file type. Allowed: images, PDF, TXT, MD, CSV, audio, Office docs, or ZIP.' });
+        return;
+      }
+      const user = await resolveUser(req);
+      const result = await sendFileToConnection(user.id, { connectionId, fileName: cleanName, mimeType, note, data });
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.status(201).json(result);
+    } catch (error) {
+      if ((error as { type?: string })?.type === 'entity.too.large') {
+        res.status(413).json({ error: 'File must be 4 MB or smaller.' });
+        return;
+      }
+      handleError(res, error);
+    }
+  },
+);
+
+apiRouter.get('/files/received', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    res.json({ files: await listReceivedFiles(user.id) });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/files/:id/download', async (req: AuthRequest, res) => {
+  try {
+    const id = parsePositiveId(String(req.params.id));
+    if (!id) {
+      res.status(400).json({ error: 'Invalid file ID' });
+      return;
+    }
+    const user = await resolveUser(req);
+    const file = await getFileForUser(user.id, id);
+    if (!file) {
+      res.status(404).json({ error: 'File not found' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(file.data);
+  } catch (error) {
+    handleError(res, error);
+  }
 });
 
 apiRouter.post('/checkins', async (req: AuthRequest, res) => {

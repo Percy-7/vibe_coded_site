@@ -6,6 +6,7 @@ import type {
   DashboardPayload,
   DioramaObjectData,
   AccountInfo,
+  ReceivedFile,
   GiftBoundsData,
   GiftItem,
   OccasionItem,
@@ -155,6 +156,42 @@ export const api = {
         body: JSON.stringify(input),
       }),
     );
+  },
+  /** Uploads the real file to a connection. Raw bytes, metadata in headers. */
+  async sendFile(connectionId: number, file: File, note: string) {
+    return readJson<{
+      id: number;
+      delivery: 'delivered' | 'pending_email' | 'no_email';
+      recipientName: string;
+      recipientEmail: string | null;
+    }>(
+      await authFetch('/api/files', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Connection-Id': String(connectionId),
+          'X-File-Name': encodeURIComponent(file.name),
+          'X-File-Type': file.type || 'application/octet-stream',
+          'X-Note': encodeURIComponent(note),
+        },
+        body: file,
+      }),
+    );
+  },
+  async getReceivedFiles() {
+    return readJson<{ files: ReceivedFile[] }>(await authFetch('/api/files/received'));
+  },
+  async downloadFile(id: number, fileName: string) {
+    const res = await authFetch(`/api/files/${id}/download`);
+    if (!res.ok) throw new Error('Could not download this file.');
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
   async snoozeReminder(connectionId: number, days = 3) {
     return readJson<{ ok: boolean; snoozedUntil: string }>(

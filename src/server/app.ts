@@ -87,6 +87,10 @@ export function createApp() {
       res.status(503).json({ error: err.message });
       return;
     }
+    if (err && typeof err === 'object' && (err as { type?: string }).type === 'entity.too.large') {
+      res.status(413).json({ error: 'That file or request is too large (files must be 4 MB or smaller).' });
+      return;
+    }
     if (
       err &&
       typeof err === 'object' &&
