@@ -7,6 +7,7 @@ import type {
   DioramaObjectData,
   AccountInfo,
   ReceivedFile,
+  SentFile,
   GiftBoundsData,
   GiftItem,
   OccasionItem,
@@ -177,6 +178,9 @@ export const api = {
         body: file,
       }),
     );
+  },
+  async getSentFiles() {
+    return readJson<{ files: SentFile[] }>(await authFetch('/api/files/sent'));
   },
   async getReceivedFiles() {
     return readJson<{ files: ReceivedFile[] }>(await authFetch('/api/files/received'));

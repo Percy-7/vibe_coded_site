@@ -780,3 +780,16 @@ export interface ReceivedFile {
   createdAt: string;
   downloadedAt: string | null;
 }
+
+export interface SentFile {
+  id: number;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  note: string;
+  createdAt: string;
+  downloadedAt: string | null;
+  delivered: boolean;
+  recipientEmail: string | null;
+  recipientName: string | null;
+}

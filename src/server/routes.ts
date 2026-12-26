@@ -18,6 +18,7 @@ import {
   deliverFilesForConnection,
   getFileForUser,
   listReceivedFiles,
+  listSentFiles,
   MAX_SHARED_FILE_BYTES,
   sendFileToConnection,
 } from './fileService.ts';
@@ -1241,6 +1242,15 @@ apiRouter.get('/files/received', async (req: AuthRequest, res) => {
   try {
     const user = await resolveUser(req);
     res.json({ files: await listReceivedFiles(user.id) });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+apiRouter.get('/files/sent', async (req: AuthRequest, res) => {
+  try {
+    const user = await resolveUser(req);
+    res.json({ files: await listSentFiles(user.id) });
   } catch (error) {
     handleError(res, error);
   }

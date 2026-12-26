@@ -89,6 +89,28 @@ export async function listReceivedFiles(userId: number) {
     .orderBy(desc(sharedFiles.createdAt));
 }
 
+export async function listSentFiles(userId: number) {
+  requireDb();
+  return await db
+    .select({
+      id: sharedFiles.id,
+      fileName: sharedFiles.fileName,
+      mimeType: sharedFiles.mimeType,
+      fileSize: sharedFiles.fileSize,
+      note: sharedFiles.note,
+      createdAt: sharedFiles.createdAt,
+      downloadedAt: sharedFiles.downloadedAt,
+      delivered: sharedFiles.recipientUserId,
+      recipientEmail: sharedFiles.recipientEmail,
+      recipientName: connections.name,
+    })
+    .from(sharedFiles)
+    .leftJoin(connections, eq(connections.id, sharedFiles.connectionId))
+    .where(eq(sharedFiles.senderUserId, userId))
+    .orderBy(desc(sharedFiles.createdAt))
+    .then((rows) => rows.map((r) => ({ ...r, delivered: r.delivered !== null })));
+}
+
 /** Returns file bytes if the user is the sender or the recipient. */
 export async function getFileForUser(userId: number, fileId: number) {
   requireDb();
