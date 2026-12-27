@@ -600,6 +600,11 @@ export function GiftStudioView() {
     });
   };
 
+  const [wrapHint, setWrapHint] = useState<'save' | 'send' | null>(null);
+  const showWrapHint = (which: 'save' | 'send') => {
+    setWrapHint(which);
+    window.setTimeout(() => setWrapHint((cur) => (cur === which ? null : cur)), 2800);
+  };
   const [sendTarget, setSendTarget] = useState<{ id: number; title: string } | null>(null);
 
   const handleSaveGift = async (
@@ -1878,36 +1883,53 @@ export function GiftStudioView() {
                         <span>{isWrapped ? 'Unwrap Preview' : 'Wrap Present'}</span>
                       </button>
 
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() => handleSaveGift(isWrapped ? 'wrapped' : 'draft')}
-                        className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                        style={{
-                          backgroundColor: 'var(--accent)',
-                          color: 'var(--accent-contrast)',
-                        }}
-                      >
-                        <Save className="h-3.5 w-3.5" />
-                        <span>
-                          {saving ? 'Saving...' : editingGiftId ? 'Update Gift' : 'Save Gift'}
+                      {([
+                        { key: 'save' as const, label: saving ? 'Saving...' : editingGiftId ? 'Update Gift' : 'Save Gift', Icon: Save },
+                        { key: 'send' as const, label: 'Send Gift', Icon: Send },
+                      ]).map(({ key, label, Icon }) => (
+                        <span key={key} className="relative inline-flex">
+                          {wrapHint === key && !isWrapped && (
+                            <span
+                              role="status"
+                              className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 z-20 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium shadow-lg"
+                              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)', border: '1px solid var(--border-strong)' }}
+                            >
+                              Wrap your present first, then you can {key === 'save' ? 'save' : 'send'} it.
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-disabled={!isWrapped || saving || isAnimatingWrap}
+                            title={!isWrapped ? 'Wrap your present first' : undefined}
+                            onClick={async () => {
+                              if (!isWrapped) {
+                                showWrapHint(key);
+                                return;
+                              }
+                              if (saving || isAnimatingWrap) return;
+                              if (key === 'save') {
+                                await handleSaveGift('wrapped');
+                              } else {
+                                const id = await handleSaveGift('wrapped', { skipDeliver: true });
+                                if (id) setSendTarget({ id, title: title.trim() });
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap ${
+                              key === 'send' && isWrapped ? 'btn-mauve' : ''
+                            } ${isWrapped ? 'cursor-pointer' : 'cursor-not-allowed'}`}
+                            style={
+                              !isWrapped
+                                ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-muted, var(--text-secondary))', opacity: 0.55, border: '1px solid var(--border-hairline)' }
+                                : key === 'save'
+                                  ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)', opacity: saving ? 0.5 : 1 }
+                                  : { opacity: saving ? 0.5 : 1 }
+                            }
+                          >
+                            <Icon className="h-3.5 w-3.5" />
+                            <span>{label}</span>
+                          </button>
                         </span>
-                      </button>
-
-                      {isWrapped && (
-                        <button
-                          type="button"
-                          disabled={saving || isAnimatingWrap}
-                          onClick={async () => {
-                            const id = await handleSaveGift('wrapped', { skipDeliver: true });
-                            if (id) setSendTarget({ id, title: title.trim() });
-                          }}
-                          className="btn-mauve inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                          <span>Send Gift</span>
-                        </button>
-                      )}
+                      ))}
                     </div>
                   </div>
                 </div>
