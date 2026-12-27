@@ -151,7 +151,7 @@ export function GiftStudioView() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { refreshProfile } = useAuth();
-  const { activeThemeId } = useFestival();
+  const { activeThemeId, detectedFestival } = useFestival();
   const { theme } = useTheme();
   const { showToast } = useToast();
 
@@ -180,6 +180,20 @@ export function GiftStudioView() {
     activeThemeId !== 'default' ? activeThemeId : 'all',
   );
   const [objectSearch, setObjectSearch] = useState('');
+  const [otherFestivalsPos, setOtherFestivalsPos] = useState<{ left: number; bottom: number } | null>(null);
+
+  // The festival happening right now (from the festival detector); everything else goes under "Other festivals".
+  const currentFestivalId: FestivalThemeId | null =
+    detectedFestival && detectedFestival.phase !== 'none' && detectedFestival.themeId !== 'default'
+      ? detectedFestival.themeId
+      : null;
+  const selectFestivalFilter = (id: FestivalThemeId | 'all' | 'classic') => {
+    setFestivalFilter(id);
+    if (id !== 'all' && id !== 'classic') {
+      setParticleOverride(id);
+      setSnowEnabled(true);
+    }
+  };
 
   const activeParticleTheme: FestivalThemeId =
     particleOverride ?? (activeThemeId !== 'default' ? activeThemeId : 'christmas');
@@ -1036,40 +1050,104 @@ export function GiftStudioView() {
               {/* OBJECTS / GIFTS LIBRARY (~20 gifts per festival + 33 everyday classics) */}
               {activeTab === 'objects' && (
                 <div className="space-y-2">
-                  {/* Festival Calendar Filter Chips */}
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                    {FESTIVAL_CATALOG_LABELS.map((chip) => {
-                      const active = festivalFilter === chip.id;
-                      const count =
-                        chip.id === 'all'
+                  {/* Festival filter: current festival up front, the rest in an "Other festivals" flyout */}
+                  <div className="flex items-center gap-1.5 flex-wrap pb-0.5">
+                    {(() => {
+                      const countFor = (id: FestivalThemeId | 'all' | 'classic') =>
+                        id === 'all'
                           ? allCatalogItems.length
-                          : chip.id === 'classic'
+                          : id === 'classic'
                             ? MODEL_CATALOG.length
-                            : FESTIVAL_GIFT_CATALOG.filter((g) => g.festival === chip.id).length;
-                      return (
-                        <button
-                          key={chip.id}
-                          type="button"
-                          onClick={() => {
-                            setFestivalFilter(chip.id);
-                            if (chip.id !== 'all' && chip.id !== 'classic') {
-                              setParticleOverride(chip.id);
-                              setSnowEnabled(true);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                          style={{
-                            backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',
-                            color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
-                            borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
-                          }}
-                        >
-                          <span aria-hidden="true">{chip.emoji}</span>
-                          <span>{chip.label}</span>
-                          <span className="opacity-70 text-[10px]">({count})</span>
-                        </button>
+                            : FESTIVAL_GIFT_CATALOG.filter((g) => g.festival === id).length;
+                      const pinned = [
+                        FESTIVAL_CATALOG_LABELS.find((c) => c.id === 'all'),
+                        currentFestivalId ? FESTIVAL_CATALOG_LABELS.find((c) => c.id === currentFestivalId) : undefined,
+                        FESTIVAL_CATALOG_LABELS.find((c) => c.id === 'classic'),
+                      ].filter((c): c is (typeof FESTIVAL_CATALOG_LABELS)[number] => Boolean(c));
+                      const others = FESTIVAL_CATALOG_LABELS.filter(
+                        (c) => c.id !== 'all' && c.id !== 'classic' && c.id !== currentFestivalId,
                       );
-                    })}
+                      const activeOther = others.find((c) => c.id === festivalFilter);
+                      const chipStyle = (active: boolean) => ({
+                        backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',
+                        color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                        borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
+                      });
+                      return (
+                        <>
+                          {pinned.map((chip) => (
+                            <button
+                              key={chip.id}
+                              type="button"
+                              onClick={() => selectFestivalFilter(chip.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              style={chipStyle(festivalFilter === chip.id)}
+                            >
+                              <span aria-hidden="true">{chip.emoji}</span>
+                              <span>{chip.id === currentFestivalId ? `${chip.label} (now)` : chip.label}</span>
+                              <span className="opacity-70 text-[10px]">({countFor(chip.id)})</span>
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            aria-haspopup="menu"
+                            aria-expanded={otherFestivalsPos !== null}
+                            onClick={(e) => {
+                              if (otherFestivalsPos) {
+                                setOtherFestivalsPos(null);
+                                return;
+                              }
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const left = rect.right + 8 + 220 > window.innerWidth ? Math.max(8, rect.left - 228) : rect.right + 8;
+                              setOtherFestivalsPos({ left, bottom: Math.max(8, window.innerHeight - rect.bottom) });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full border transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            style={chipStyle(Boolean(activeOther) || otherFestivalsPos !== null)}
+                          >
+                            <span>{activeOther ? `Other: ${activeOther.label}` : 'Other festivals'}</span>
+                            <span aria-hidden="true">›</span>
+                          </button>
+                          {otherFestivalsPos && (
+                            <>
+                              <div className="fixed inset-0 z-[60]" onClick={() => setOtherFestivalsPos(null)} aria-hidden="true" />
+                              <div
+                                role="menu"
+                                className="fixed z-[61] w-[220px] max-h-[60vh] overflow-y-auto rounded-xl border p-1.5 shadow-xl"
+                                style={{
+                                  left: otherFestivalsPos.left,
+                                  bottom: otherFestivalsPos.bottom,
+                                  backgroundColor: 'var(--bg-elevated)',
+                                  borderColor: 'var(--border-strong)',
+                                }}
+                              >
+                                {others.map((chip) => (
+                                  <button
+                                    key={chip.id}
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      selectFestivalFilter(chip.id);
+                                      setOtherFestivalsPos(null);
+                                    }}
+                                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg text-left cursor-pointer hover:opacity-90"
+                                    style={{
+                                      backgroundColor: festivalFilter === chip.id ? 'var(--accent)' : 'transparent',
+                                      color: festivalFilter === chip.id ? 'var(--accent-contrast)' : 'var(--text-primary)',
+                                    }}
+                                  >
+                                    <span className="flex items-center gap-2">
+                                      <span aria-hidden="true">{chip.emoji}</span>
+                                      <span>{chip.label}</span>
+                                    </span>
+                                    <span className="opacity-70 text-[10px]">({countFor(chip.id)})</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
