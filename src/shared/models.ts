@@ -144,6 +144,8 @@ export interface GiftBoundsData {
   snowDepth?: number;
   direction?: GiftDirection;
   senderName?: string;
+  /** Free-text gift reason when the "Custom" reason was chosen instead of a listed occasion. */
+  customReason?: string;
   season?: GiftSeason;
   year?: number;
 }

@@ -1454,6 +1454,7 @@ const boundsSchema = z.object({
   snowDepth: z.number().min(0).max(1.6).optional(),
   direction: z.enum(['sent', 'received']).optional(),
   senderName: z.string().trim().max(60).optional(),
+  customReason: z.string().trim().max(120).optional(),
   season: z.enum(['Holidays', 'Winter', 'Spring', 'Summer', 'Autumn', 'Year-Round']).optional(),
   year: z.number().int().min(2000).max(2100).optional(),
 });

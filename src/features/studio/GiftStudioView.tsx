@@ -149,6 +149,8 @@ function BaseShapeIcon({ shape }: { shape: BaseShape }) {
   }
 }
 
+const CUSTOM_REASON = '__custom';
+
 export function GiftStudioView() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -243,10 +245,11 @@ export function GiftStudioView() {
   const autoSentRef = useRef<Set<number>>(new Set());
 
   // Wrapping & metadata form
-  const [title, setTitle] = useState('Thoughtful Gift Diorama');
+  const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
   const [recipientId, setRecipientId] = useState<string>(recipientParam ?? '');
   const [occasionId, setOccasionId] = useState<string>('');
+  const [customReason, setCustomReason] = useState('');
   const [paddingLevel, setPaddingLevel] = useState<PaddingLevel>('cozy');
   const [wrappingColor, setWrappingColor] = useState('#4c7282');
   const [ribbonColor, setRibbonColor] = useState('#f5a97f');
@@ -283,7 +286,7 @@ export function GiftStudioView() {
           occRes.occasions.find((o) => o.slug === 'christmas') ??
           occRes.occasions[0];
         if (defaultOcc && !giftIdParam) {
-          setOccasionId(String(defaultOcc.id));
+          // Colours start from a default palette, but the gift reason is left for the user to choose.
           const p = getOccasionPalette(defaultOcc.slug);
           setMoodSlug(p.slug);
           setWrappingColor(p.wrappingColor);
@@ -300,7 +303,9 @@ export function GiftStudioView() {
           setTitle(gift.title);
           setMessage(gift.message);
           setRecipientId(gift.connectionId ? String(gift.connectionId) : '');
-          setOccasionId(gift.occasionId ? String(gift.occasionId) : '');
+          const savedCustom = gift.boundsJson?.customReason ?? '';
+          setCustomReason(savedCustom);
+          setOccasionId(gift.occasionId ? String(gift.occasionId) : savedCustom ? CUSTOM_REASON : '');
           const matchedOcc = occRes.occasions.find((o) => o.id === gift.occasionId);
           if (matchedOcc) setMoodSlug(getOccasionPalette(matchedOcc.slug).slug);
           setPaddingLevel(gift.paddingLevel);
@@ -632,6 +637,7 @@ export function GiftStudioView() {
             baseTopColor,
             snowSeed,
             snowDepth,
+            ...(occasionId === CUSTOM_REASON && customReason.trim() ? { customReason: customReason.trim() } : {}),
           }
         : computedBounds
           ? {
@@ -642,12 +648,13 @@ export function GiftStudioView() {
               baseTopColor,
               snowSeed,
               snowDepth,
+              ...(occasionId === CUSTOM_REASON && customReason.trim() ? { customReason: customReason.trim() } : {}),
             }
           : null;
 
       const payload = {
         connectionId: recipientId ? Number(recipientId) : null,
-        occasionId: occasionId ? Number(occasionId) : null,
+        occasionId: occasionId && occasionId !== CUSTOM_REASON ? Number(occasionId) : null,
         title: title.trim(),
         message: message.trim(),
         wrappingColor,
@@ -1800,20 +1807,36 @@ export function GiftStudioView() {
                         const occ = occasions.find((o) => String(o.id) === nextId);
                         if (occ) applyOccasionMood(occ.slug, true);
                       }}
-                      aria-label="Occasion theme"
+                      aria-label="Gift reason"
                       className="rounded-lg border px-3 py-1.5 text-xs outline-none"
                       style={{
                         backgroundColor: 'var(--bg-surface)',
                         borderColor: 'var(--border-hairline)',
                       }}
                     >
+                      <option value="" disabled>
+                        Gift reason
+                      </option>
                       {occasions.map((o) => (
                         <option key={o.id} value={String(o.id)}>
                           {o.name}
                           {o.isActive ? '' : ' (Preview)'}
                         </option>
                       ))}
+                      <option value={CUSTOM_REASON}>Custom</option>
                     </select>
+                    {occasionId === CUSTOM_REASON && (
+                      <input
+                        type="text"
+                        value={customReason}
+                        onChange={(e) => setCustomReason(e.target.value)}
+                        placeholder="Type your own reason (e.g. Just because)"
+                        maxLength={120}
+                        aria-label="Custom gift reason"
+                        className="sm:col-span-3 rounded-lg border px-3 py-1.5 text-xs outline-none"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                      />
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
