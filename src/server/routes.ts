@@ -172,7 +172,8 @@ function handleError(res: Response, error: unknown) {
 
 function parsePositiveId(raw: string): number | null {
   const id = Number(raw);
-  return Number.isInteger(id) && id > 0 ? id : null;
+  // Postgres integer ids are int32; anything larger can only be an attack or a typo.
+  return Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : null;
 }
 
 // ---------- Public Health & OpenAPI ----------
@@ -204,7 +205,7 @@ apiRouter.get('/openapi.json', (_req, res) => {
 
 const registerSchema = z.object({
   name: z.string().trim().min(1, 'Name is required').max(60),
-  password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(128),
   email: z
     .string()
     .trim()
@@ -425,7 +426,7 @@ apiRouter.post('/auth/password-reset/confirm', resetRateLimiter, async (req, res
     const parsed = z
       .object({
         token: z.string().trim().min(16).max(200),
-        newPassword: z.string().min(6, 'Password must be at least 6 characters').max(128),
+        newPassword: z.string().min(8, 'Password must be at least 8 characters').max(128),
       })
       .safeParse(req.body);
 

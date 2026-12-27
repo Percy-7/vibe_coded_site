@@ -95,8 +95,8 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
       return;
     }
 
-    if (password.length < 6) {
-      setLocalError('Password must be at least 6 characters.');
+    if (password.length < 8) {
+      setLocalError('Password must be at least 8 characters.');
       return;
     }
 
@@ -359,7 +359,7 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder={
-                        mode === 'register' ? 'At least 6 characters' : 'Your password'
+                        mode === 'register' ? 'At least 8 characters' : 'Your password'
                       }
                       maxLength={128}
                       className="glass-input w-full rounded-2xl pl-3.5 pr-10 py-2.5 text-sm outline-none"
