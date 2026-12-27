@@ -176,10 +176,10 @@ function GiftCard({
               : gift.connectionName
                 ? `For ${gift.connectionName}`
                 : 'Personal keepsake'}
-            {gift.occasionName && (
+            {(gift.occasionName || gift.boundsJson?.customReason) && (
               <>
                 <span aria-hidden="true"> · </span>
-                {gift.occasionName}
+                {gift.occasionName || gift.boundsJson?.customReason}
               </>
             )}
             <span aria-hidden="true"> · </span>

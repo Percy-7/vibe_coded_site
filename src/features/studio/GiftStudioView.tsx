@@ -605,6 +605,12 @@ export function GiftStudioView() {
     });
   };
 
+  const reasonMissing = !occasionId || (occasionId === CUSTOM_REASON && !customReason.trim());
+  const sendBlocker = !title.trim()
+    ? 'Give your gift a title before sending it.'
+    : reasonMissing
+      ? 'Choose a gift reason (or type a Custom one) before sending.'
+      : null;
   const [wrapHint, setWrapHint] = useState<'save' | 'send' | null>(null);
   const showWrapHint = (which: 'save' | 'send') => {
     setWrapHint(which);
@@ -1911,18 +1917,18 @@ export function GiftStudioView() {
                         { key: 'send' as const, label: 'Send Gift', Icon: Send },
                       ]).map(({ key, label, Icon }) => (
                         <span key={key} className="relative inline-flex">
-                          {wrapHint === key && !isWrapped && (
+                          {wrapHint === key && (!isWrapped || (key === 'send' && sendBlocker)) && (
                             <span
                               role="status"
                               className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 z-20 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium shadow-lg"
                               style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)', border: '1px solid var(--border-strong)' }}
                             >
-                              Wrap your present first, then you can {key === 'save' ? 'save' : 'send'} it.
+                              {!isWrapped ? `Wrap your present first, then you can ${key === 'save' ? 'save' : 'send'} it.` : sendBlocker}
                             </span>
                           )}
                           <button
                             type="button"
-                            aria-disabled={!isWrapped || saving || isAnimatingWrap}
+                            aria-disabled={!isWrapped || saving || isAnimatingWrap || (key === 'send' && Boolean(sendBlocker))}
                             title={!isWrapped ? 'Wrap your present first' : undefined}
                             onClick={async () => {
                               if (!isWrapped) {
@@ -1930,6 +1936,10 @@ export function GiftStudioView() {
                                 return;
                               }
                               if (saving || isAnimatingWrap) return;
+                              if (key === 'send' && sendBlocker) {
+                                showWrapHint('send');
+                                return;
+                              }
                               if (key === 'save') {
                                 await handleSaveGift('wrapped');
                               } else {
@@ -1938,10 +1948,10 @@ export function GiftStudioView() {
                               }
                             }}
                             className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap ${
-                              key === 'send' && isWrapped ? 'btn-mauve' : ''
-                            } ${isWrapped ? 'cursor-pointer' : 'cursor-not-allowed'}`}
+                              key === 'send' && isWrapped && !sendBlocker ? 'btn-mauve' : ''
+                            } ${isWrapped && !(key === 'send' && sendBlocker) ? 'cursor-pointer' : 'cursor-not-allowed'}`}
                             style={
-                              !isWrapped
+                              !isWrapped || (key === 'send' && sendBlocker)
                                 ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-muted, var(--text-secondary))', opacity: 0.55, border: '1px solid var(--border-hairline)' }
                                 : key === 'save'
                                   ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)', opacity: saving ? 0.5 : 1 }
