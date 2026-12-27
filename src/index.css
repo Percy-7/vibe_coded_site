@@ -544,3 +544,15 @@ h1, h2, h3 {
   -webkit-backdrop-filter: blur(18px) saturate(140%);
 }
 
+
+/* Catppuccin Mauve call-to-action (Wrap & Save tab, Send Gift) */
+.btn-mauve {
+  background-color: var(--ctp-mauve);
+  color: #1e1e2e;
+}
+.btn-mauve:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.dark .btn-mauve {
+  color: #ffffff;
+}

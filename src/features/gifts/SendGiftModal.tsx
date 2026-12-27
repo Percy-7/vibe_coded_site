@@ -8,16 +8,24 @@ type Mode = 'connection' | 'username' | 'email';
 export function SendGiftModal({
   gift,
   connections,
+  initialConnectionId,
   onClose,
   onSent,
 }: {
-  gift: GiftItem;
+  gift: Pick<GiftItem, 'id' | 'title'>;
   connections: ConnectionItem[];
+  initialConnectionId?: string;
   onClose: () => void;
   onSent: (message: string) => void;
 }) {
   const [mode, setMode] = useState<Mode>(connections.length > 0 ? 'connection' : 'username');
-  const [connectionId, setConnectionId] = useState<string>(connections[0] ? String(connections[0].id) : '');
+  const [connectionId, setConnectionId] = useState<string>(
+    initialConnectionId && connections.some((c) => String(c.id) === initialConnectionId)
+      ? initialConnectionId
+      : connections[0]
+        ? String(connections[0].id)
+        : '',
+  );
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [sending, setSending] = useState(false);

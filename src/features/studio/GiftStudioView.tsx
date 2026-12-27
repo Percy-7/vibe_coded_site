@@ -18,6 +18,7 @@ import {
   RotateCcw,
   RotateCw,
   Save,
+  Send,
   Scaling,
   Search,
   Shuffle,
@@ -30,6 +31,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { SendGiftModal } from '../gifts/SendGiftModal';
 import { useAuth } from '../../contexts/AuthContext';
 import { useFestival } from '../../contexts/FestivalContext';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -598,14 +600,19 @@ export function GiftStudioView() {
     });
   };
 
-  const handleSaveGift = async (saveStatus: 'draft' | 'wrapped') => {
+  const [sendTarget, setSendTarget] = useState<{ id: number; title: string } | null>(null);
+
+  const handleSaveGift = async (
+    saveStatus: 'draft' | 'wrapped',
+    opts: { skipDeliver?: boolean } = {},
+  ): Promise<number | null> => {
     if (!title.trim()) {
       showToast('Please give your gift a short title.', 'info');
-      return;
+      return null;
     }
     if (objects.length === 0) {
       showToast('Add at least one object before saving.', 'info');
-      return;
+      return null;
     }
     setSaving(true);
     try {
@@ -648,7 +655,7 @@ export function GiftStudioView() {
 
       // Deliver to the chosen recipient (once per gift in this session) when the gift is wrapped, not a draft.
       const deliverIfNeeded = async (giftId: number): Promise<string | null> => {
-        if (!recipientId || saveStatus === 'draft' || autoSentRef.current.has(giftId)) return null;
+        if (opts.skipDeliver || !recipientId || saveStatus === 'draft' || autoSentRef.current.has(giftId)) return null;
         const conn = connections.find((c) => String(c.id) === recipientId);
         try {
           const sent = await api.sendGift(giftId, { connectionId: Number(recipientId) });
@@ -666,6 +673,7 @@ export function GiftStudioView() {
         await api.updateGift(editingGiftId, payload);
         const note = await deliverIfNeeded(editingGiftId);
         showToast(`Gift changes saved.${note ?? ''}`);
+        return editingGiftId;
       } else {
         const res = await api.createGift(payload);
         setEditingGiftId(res.gift.id);
@@ -678,9 +686,11 @@ export function GiftStudioView() {
             ? `Gift saved! ${res.rewardFeedback}`
             : 'Gift saved to your gallery!') + (note ?? ''),
         );
+        return res.gift.id;
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to save gift.', 'error');
+      return null;
     } finally {
       setSaving(false);
     }
@@ -1024,11 +1034,15 @@ export function GiftStudioView() {
                       key={id}
                       type="button"
                       onClick={() => setActiveTab(id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      style={{
-                        backgroundColor: active ? 'var(--accent)' : 'transparent',
-                        color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
-                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${id === 'wrap' ? 'btn-mauve' : ''} ${id === 'wrap' && active ? 'ring-2 ring-offset-1 ring-[var(--ctp-mauve)]' : ''}`}
+                      style={
+                        id === 'wrap'
+                          ? undefined
+                          : {
+                              backgroundColor: active ? 'var(--accent)' : 'transparent',
+                              color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                            }
+                      }
                     >
                       <Icon className="h-3.5 w-3.5" />
                       <span>{label}</span>
@@ -1879,6 +1893,21 @@ export function GiftStudioView() {
                           {saving ? 'Saving...' : editingGiftId ? 'Update Gift' : 'Save Gift'}
                         </span>
                       </button>
+
+                      {isWrapped && (
+                        <button
+                          type="button"
+                          disabled={saving || isAnimatingWrap}
+                          onClick={async () => {
+                            const id = await handleSaveGift('wrapped', { skipDeliver: true });
+                            if (id) setSendTarget({ id, title: title.trim() });
+                          }}
+                          className="btn-mauve inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>Send Gift</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1888,6 +1917,18 @@ export function GiftStudioView() {
             </div>
           )}
         </div>
+      )}
+      {sendTarget && (
+        <SendGiftModal
+          gift={sendTarget}
+          connections={connections}
+          initialConnectionId={recipientId || undefined}
+          onClose={() => setSendTarget(null)}
+          onSent={(msg) => {
+            setSendTarget(null);
+            showToast(msg);
+          }}
+        />
       )}
     </div>
   );
