@@ -185,9 +185,13 @@ export function GiftStudioView() {
   // Festivals pinned up front: happening now or ended within 10 days (late gifts), plus the single next festival
   // if it starts within 30 days. Everything else goes under "Other festivals".
   const pinnedFestivals = useMemo(() => {
-    const events =
-      apiState?.giftFestivals ??
-      (detectedFestival && detectedFestival.phase !== 'none' ? [detectedFestival] : []);
+    // Older/cached API responses lack giftFestivals; rebuild the same window from the fields they do have.
+    const fallback = [
+      apiState?.activeFestival ?? detectedFestival,
+      apiState?.recentFestival ?? null,
+      ...(apiState?.upcomingFestivals ?? []),
+    ].filter((e): e is NonNullable<typeof e> => Boolean(e));
+    const events = apiState?.giftFestivals ?? fallback;
     const out: Array<{ id: FestivalThemeId; tag: string }> = [];
     const add = (id: FestivalThemeId, tag: string) => {
       if (id !== 'default' && !out.some((o) => o.id === id)) out.push({ id, tag });

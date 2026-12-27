@@ -527,7 +527,7 @@ apiRouter.get('/festivals', async (req, res) => {
       ? (rawRegion as FestivalRegion)
       : 'all';
     const state = await getFestivalState({ region });
-    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Cache-Control', 'public, max-age=60');
     res.json(state);
   } catch (error) {
     console.error('Festival state error:', error);
