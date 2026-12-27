@@ -151,7 +151,7 @@ export function GiftStudioView() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { refreshProfile } = useAuth();
-  const { activeThemeId, detectedFestival } = useFestival();
+  const { activeThemeId, detectedFestival, apiState } = useFestival();
   const { theme } = useTheme();
   const { showToast } = useToast();
 
@@ -182,11 +182,31 @@ export function GiftStudioView() {
   const [objectSearch, setObjectSearch] = useState('');
   const [otherFestivalsPos, setOtherFestivalsPos] = useState<{ left: number; bottom: number } | null>(null);
 
-  // The festival happening right now (from the festival detector); everything else goes under "Other festivals".
-  const currentFestivalId: FestivalThemeId | null =
-    detectedFestival && detectedFestival.phase !== 'none' && detectedFestival.themeId !== 'default'
-      ? detectedFestival.themeId
-      : null;
+  // Festivals pinned up front: happening now or ended within 10 days (late gifts), plus the single next festival
+  // if it starts within 30 days. Everything else goes under "Other festivals".
+  const pinnedFestivals = useMemo(() => {
+    const events =
+      apiState?.giftFestivals ??
+      (detectedFestival && detectedFestival.phase !== 'none' ? [detectedFestival] : []);
+    const out: Array<{ id: FestivalThemeId; tag: string }> = [];
+    const add = (id: FestivalThemeId, tag: string) => {
+      if (id !== 'default' && !out.some((o) => o.id === id)) out.push({ id, tag });
+    };
+    for (const e of events) {
+      if (e.isOngoing) add(e.themeId, 'now');
+    }
+    for (const e of events) {
+      if (!e.isOngoing && e.daysSinceEnd >= 1 && e.daysSinceEnd <= 10) {
+        add(e.themeId, e.daysSinceEnd === 1 ? 'ended yesterday' : `ended ${e.daysSinceEnd}d ago`);
+      }
+    }
+    const next = events
+      .filter((e) => !e.isOngoing && e.daysRemaining > 0 && e.daysRemaining <= 30)
+      .sort((x, y) => x.daysRemaining - y.daysRemaining)[0];
+    if (next) add(next.themeId, next.daysRemaining === 1 ? 'tomorrow' : `in ${next.daysRemaining}d`);
+    return out;
+  }, [apiState, detectedFestival]);
+
   const selectFestivalFilter = (id: FestivalThemeId | 'all' | 'classic') => {
     setFestivalFilter(id);
     if (id !== 'all' && id !== 'classic') {
@@ -1059,13 +1079,14 @@ export function GiftStudioView() {
                           : id === 'classic'
                             ? MODEL_CATALOG.length
                             : FESTIVAL_GIFT_CATALOG.filter((g) => g.festival === id).length;
+                      const tagFor = new Map(pinnedFestivals.map((p) => [p.id as string, p.tag]));
                       const pinned = [
                         FESTIVAL_CATALOG_LABELS.find((c) => c.id === 'all'),
-                        currentFestivalId ? FESTIVAL_CATALOG_LABELS.find((c) => c.id === currentFestivalId) : undefined,
+                        ...pinnedFestivals.map((p) => FESTIVAL_CATALOG_LABELS.find((c) => c.id === p.id)),
                         FESTIVAL_CATALOG_LABELS.find((c) => c.id === 'classic'),
                       ].filter((c): c is (typeof FESTIVAL_CATALOG_LABELS)[number] => Boolean(c));
                       const others = FESTIVAL_CATALOG_LABELS.filter(
-                        (c) => c.id !== 'all' && c.id !== 'classic' && c.id !== currentFestivalId,
+                        (c) => c.id !== 'all' && c.id !== 'classic' && !tagFor.has(c.id),
                       );
                       const activeOther = others.find((c) => c.id === festivalFilter);
                       const chipStyle = (active: boolean) => ({
@@ -1084,7 +1105,7 @@ export function GiftStudioView() {
                               style={chipStyle(festivalFilter === chip.id)}
                             >
                               <span aria-hidden="true">{chip.emoji}</span>
-                              <span>{chip.id === currentFestivalId ? `${chip.label} (now)` : chip.label}</span>
+                              <span>{tagFor.has(chip.id) ? `${chip.label} · ${tagFor.get(chip.id)}` : chip.label}</span>
                               <span className="opacity-70 text-[10px]">({countFor(chip.id)})</span>
                             </button>
                           ))}

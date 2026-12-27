@@ -352,6 +352,15 @@ export async function getFestivalState(params: {
       .filter((e) => e.phase === 'cooldown')
       .sort((a, b) => a.daysSinceEnd - b.daysSinceEnd)[0] ?? null;
 
+  // Gift window: ongoing, up to 10 days after it ended (late gifts), or up to 30 days ahead. One per theme.
+  const rank = (e: FestivalEvent) => (e.isOngoing ? 0 : e.daysSinceEnd > 0 ? 1 : 2);
+  const giftFestivals: FestivalEvent[] = [];
+  for (const e of hydrated
+    .filter((e) => e.isOngoing || (e.daysSinceEnd >= 1 && e.daysSinceEnd <= 10) || (e.daysRemaining > 0 && e.daysRemaining <= 30))
+    .sort((a, b) => rank(a) - rank(b) || a.daysSinceEnd - b.daysSinceEnd || a.daysRemaining - b.daysRemaining)) {
+    if (!giftFestivals.some((g) => g.themeId === e.themeId)) giftFestivals.push(e);
+  }
+
   return {
     timezone: 'Asia/Kolkata',
     todayIst,
@@ -359,6 +368,7 @@ export async function getFestivalState(params: {
     activeFestival,
     upcomingFestivals,
     recentFestival,
+    giftFestivals,
     sourceStatus: entry.sourceStatus,
   };
 }

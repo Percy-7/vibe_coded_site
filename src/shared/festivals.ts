@@ -78,6 +78,11 @@ export interface FestivalApiResponse {
   activeFestival: FestivalEvent | null;
   upcomingFestivals: FestivalEvent[];
   recentFestival: FestivalEvent | null;
+  /**
+   * Festivals relevant for gift-making: happening now, ended within the last 10 days (late gifts),
+   * or starting within the next 30 days. One entry per theme, ordered ongoing → recent → soonest.
+   */
+  giftFestivals?: FestivalEvent[];
   sourceStatus: FestivalSourceStatus;
 }
 
