@@ -16,13 +16,14 @@ export function FestivalHeroBanner() {
     detectedFestival,
     upcomingFestivals,
     setPreference,
+    themesEnabled,
   } = useFestival();
 
   // If user is previewing a festival manually, show that festival's showcase card
   const isManualPreview = preference !== 'auto' && preference !== 'default';
   const featuredFestival = detectedFestival ?? upcomingFestivals[0] ?? null;
 
-  if (!isManualPreview && !featuredFestival) {
+  if (!themesEnabled || (!isManualPreview && !featuredFestival)) {
     return null;
   }
 

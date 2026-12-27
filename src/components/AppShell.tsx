@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { LogOut, Moon, Sun } from 'lucide-react';
+import { LogOut, Moon, PartyPopper, Sun } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
 import { useFestival } from '../contexts/FestivalContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -95,7 +95,7 @@ function CrystalIcon() {
 
 export function AppShell({ children, fullBleed = false }: AppShellProps) {
   const { theme, toggleTheme } = useTheme();
-  const { activeThemeId } = useFestival();
+  const { activeThemeId, themesEnabled, setThemesEnabled } = useFestival();
   const { profile, signOutUser } = useAuth();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -161,7 +161,7 @@ export function AppShell({ children, fullBleed = false }: AppShellProps) {
 
         {/* Zone 3: Festival selector + points + primary action + account menu */}
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 relative">
-          <FestivalThemeSelector />
+          {themesEnabled && <FestivalThemeSelector />}
 
           <button
             type="button"
@@ -309,6 +309,31 @@ export function AppShell({ children, fullBleed = false }: AppShellProps) {
                     style={{ color: 'var(--text-muted)' }}
                   >
                     {theme === 'macchiato' ? 'Misty Blue' : 'Frappé'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={themesEnabled}
+                  onClick={() => setThemesEnabled(!themesEnabled)}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-lg transition-colors hover:opacity-90 cursor-pointer"
+                  style={{ color: 'var(--text-primary)' }}
+                  title="Festival themes recolour the app during festivals. Turn off to always use the default colours."
+                >
+                  <span className="flex items-center gap-2">
+                    <PartyPopper className="h-4 w-4" style={{ color: 'var(--accent)' }} />
+                    <span>Festival themes</span>
+                  </span>
+                  <span
+                    className="relative inline-block h-5 w-9 rounded-full transition-colors"
+                    style={{ backgroundColor: themesEnabled ? 'var(--accent)' : 'var(--border-strong)' }}
+                    aria-hidden="true"
+                  >
+                    <span
+                      className="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all"
+                      style={{ left: themesEnabled ? '18px' : '2px' }}
+                    />
                   </span>
                 </button>
 

@@ -25,6 +25,7 @@ import {
 const PREF_STORAGE_KEY = 'navpal_festival_preference';
 const REGION_STORAGE_KEY = 'navpal_festival_region';
 const CACHE_STORAGE_KEY = 'navpal_festival_active_cache';
+const THEMES_ENABLED_STORAGE_KEY = 'kinfetti_festival_themes_enabled';
 const CLIENT_POLL_INTERVAL_MS = 1000 * 60 * 30; // 30 minutes
 
 interface CachedFestivalBoot {
@@ -40,6 +41,9 @@ interface FestivalContextValue {
   /** User's preferred Indian region for regional festival priority */
   region: FestivalRegion;
   setRegion: (next: FestivalRegion) => void;
+  /** Master switch (default on). When off, every festival theme falls back to the default colours. */
+  themesEnabled: boolean;
+  setThemesEnabled: (next: boolean) => void;
   /** Resolved active theme ID applied to the entire website */
   activeThemeId: FestivalThemeId;
   activeTheme: FestivalThemeConfig;
@@ -68,6 +72,14 @@ function readStoredPreference(): FestivalUserPreference {
     // ignore storage errors
   }
   return 'auto';
+}
+
+function readThemesEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(THEMES_ENABLED_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
 }
 
 function readStoredRegion(): FestivalRegion {
@@ -159,6 +171,7 @@ function applyFestivalCssVariables(
 export function FestivalProvider({ children }: { children: ReactNode }) {
   const [preference, setPreferenceState] = useState<FestivalUserPreference>(readStoredPreference);
   const [region, setRegionState] = useState<FestivalRegion>(readStoredRegion);
+  const [themesEnabled, setThemesEnabledState] = useState<boolean>(readThemesEnabled);
   const [apiState, setApiState] = useState<FestivalApiResponse | null>(null);
   const [cachedBoot] = useState<CachedFestivalBoot | null>(readCachedBoot);
   const [loading, setLoading] = useState(true);
@@ -207,6 +220,15 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const setThemesEnabled = useCallback((next: boolean) => {
+    setThemesEnabledState(next);
+    try {
+      window.localStorage.setItem(THEMES_ENABLED_STORAGE_KEY, next ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const setRegion = useCallback((next: FestivalRegion) => {
     setRegionState(next);
     try {
@@ -221,7 +243,7 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
   }, [fetchFestivals, region]);
 
   const resolved = useMemo(() => {
-    if (preference === 'default') {
+    if (!themesEnabled || preference === 'default') {
       return {
         themeId: 'default' as FestivalThemeId,
         phase: 'none' as FestivalPhase,
@@ -264,7 +286,7 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
       phase: 'none' as FestivalPhase,
       intensity: 0,
     };
-  }, [preference, apiState, cachedBoot]);
+  }, [themesEnabled, preference, apiState, cachedBoot]);
 
   // Apply CSS custom properties whenever resolved theme changes
   useEffect(() => {
@@ -286,6 +308,8 @@ export function FestivalProvider({ children }: { children: ReactNode }) {
     setPreference,
     region,
     setRegion,
+    themesEnabled,
+    setThemesEnabled,
     activeThemeId: resolved.themeId,
     activeTheme,
     activePhase: resolved.phase,

@@ -41,7 +41,7 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
     clearAuthError,
   } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const { activeThemeId, detectedFestival } = useFestival();
+  const { activeThemeId, detectedFestival, themesEnabled } = useFestival();
   const [imgFailed, setImgFailed] = useState(false);
 
   const [mode, setMode] = useState<'register' | 'signin'>('register');
@@ -192,7 +192,7 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
           Kinfetti
         </span>
         <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-          <FestivalThemeSelector />
+          {themesEnabled && <FestivalThemeSelector />}
           <button
             type="button"
             onClick={onReplayStory}
