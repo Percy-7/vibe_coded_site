@@ -50,7 +50,7 @@ const sqlTags = grepFiles(/sql`[^`]*\$\{(?!\s*[a-zA-Z_.]+\.[a-zA-Z_]+\s*\})/);
 check('SQLi', 'sql`` templates only interpolate columns', sqlTags.length === 0, sqlTags);
 
 const secretRe = /(sk_live_|sb_secret_|AIza[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJhbGciOi[A-Za-z0-9_-]{40,}\.[A-Za-z0-9_-]{20,})/;
-const secretHits = tracked.filter((f) => !/\.(png|jpg|woff|lock|json)$/.test(f) || f === 'package.json').flatMap((f) => {
+const secretHits = tracked.filter((f) => f !== 'scripts/security-check.ts' && !/\.(png|jpg|woff|lock|json)$/.test(f) || f === 'package.json').flatMap((f) => {
   try { return read(f).split('\n').some((l) => secretRe.test(l)) ? [f] : []; } catch { return []; }
 });
 check('Secrets', 'no API keys / private keys / JWTs committed', secretHits.length === 0, secretHits);
@@ -211,6 +211,17 @@ const sess = await call('POST', '/auth/login', { body: { name: 'bobby', password
 await call('POST', '/auth/logout', { token: sess.json.token });
 const reuse = await call('GET', '/profile', { token: sess.json.token });
 check('Sessions', 'logout revokes the session token server-side', reuse.status === 401, reuse.status);
+
+// ----- Reload persistence (httpOnly cookie restore)
+const cl = await fetch(base + '/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'bobby', password: 'correct-horse-9' }) });
+const setCookies = cl.headers.getSetCookie();
+const cookieHdr = setCookies.map((c) => c.split(';')[0]).join('; ');
+check('Sessions', 'session cookies are HttpOnly (page JS cannot read them)', setCookies.length >= 1 && setCookies.every((c) => /HttpOnly/i.test(c)), setCookies);
+const restored = await fetch(base + '/profile', { headers: { cookie: cookieHdr } });
+check('Sessions', 'page reload: cookie alone restores the session', restored.status === 200, restored.status);
+const refreshCookie = setCookies.map((c) => c.split(';')[0]).filter((c) => !c.startsWith('navpal_session=')).join('; ');
+const rr = await fetch(base + '/auth/refresh', { method: 'POST', headers: { cookie: refreshCookie, 'content-type': 'application/json' }, body: '{}' });
+check('Sessions', 'expired access token: refresh cookie issues a new session', rr.status === 200, rr.status);
 
 // ----- CSRF + CORS
 const cookieAttack = await fetch(base + '/gifts', {

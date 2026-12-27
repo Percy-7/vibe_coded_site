@@ -2,12 +2,13 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useState,
   type ReactNode,
 } from 'react';
 import { api } from '../lib/api';
 import { GOOGLE_SIGNIN_SCOPE, requestGoogleAccessToken } from '../lib/googleAuth';
-import { clearSessionToken, getSessionToken, setSessionToken } from '../lib/session';
+import { clearSessionToken, getSessionToken, setCookieSession, setSessionToken } from '../lib/session';
 import type { ThemeMode, UserProfile } from '../shared/models';
 import { useTheme } from './ThemeContext';
 
@@ -41,7 +42,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [loading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [needsUsername, setNeedsUsername] = useState(false);
@@ -55,6 +56,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [setTheme],
   );
+
+  // Restore the session after a page reload using the httpOnly cookie (rotating it via refresh if expired).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        setCookieSession(true);
+        let res = await fetch('/api/profile', { credentials: 'same-origin' });
+        if (res.status === 401) {
+          const refreshed = await fetch('/api/auth/refresh', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+          });
+          if (refreshed.ok) res = await fetch('/api/profile', { credentials: 'same-origin' });
+        }
+        if (res.ok && !cancelled) {
+          const { profile: restored } = (await res.json()) as { profile: UserProfile };
+          setProfile((current) => current ?? restored);
+          applyThemeFromProfile(restored);
+        } else {
+          setCookieSession(false);
+        }
+      } catch {
+        setCookieSession(false);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const registerAccount = useCallback(
     async (input: RegisterInput): Promise<boolean> => {
@@ -146,7 +182,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshProfile = useCallback(async () => {
-    if (!getSessionToken()) return;
     try {
       const { profile: fetched } = await api.getProfile();
       setProfile(fetched);

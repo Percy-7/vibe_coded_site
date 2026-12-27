@@ -11,6 +11,14 @@ export function setSessionToken(token: string | null): void {
 
 export function clearSessionToken(): void {
   currentSessionToken = null;
+  cookieSession = false;
+}
+
+// After a page reload the in-memory token is gone, but the server's httpOnly session cookie survives.
+// In that mode requests are authenticated by the cookie alone (JS never sees the token).
+let cookieSession = false;
+export function setCookieSession(on: boolean): void {
+  cookieSession = on;
 }
 
 export async function authFetch(
@@ -18,13 +26,13 @@ export async function authFetch(
   init: RequestInit = {},
 ): Promise<Response> {
   const token = currentSessionToken;
-  if (!token) {
+  if (!token && !cookieSession) {
     throw new Error('Please sign in to continue.');
   }
   const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${token}`);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers });
+  return fetch(input, { ...init, headers, credentials: 'same-origin' });
 }
